@@ -276,8 +276,250 @@ index 86a9858..3274dea 100644
  else()
      install(TARGETS keisho RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
      install(FILES "${CMAKE_SOURCE_DIR}/data/games.xml"
+diff --git a/src/hw/model2_original.cpp b/src/hw/model2_original.cpp
+index db7fdd2..1490f12 100644
+--- a/src/hw/model2_original.cpp
++++ b/src/hw/model2_original.cpp
+@@ -30,8 +30,15 @@
+ #include "hw/save_state_io.h"
+ 
+ #include <algorithm>
++#include <condition_variable>
++#include <mutex>
+ #include <string>
++#include <thread>
+ #include <unordered_map>
++#if defined(__ANDROID__)
++#include <sys/resource.h>
++#include <unistd.h>
++#endif
+ #include <bit>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -139,10 +146,151 @@ constexpr u32 kLumaRam         = 0x12800000;  // byte-wide on lane 0
+ // Construction
+ // ---------------------------------------------------------------------------
+ 
++// ---------------------------------------------------------------------------
++// The sound board on its own thread
++// ---------------------------------------------------------------------------
++//
++// The M1 audio board shares only the serial line with the CPU board, so it can
++// run on another core a few scanlines behind: the CPU board records, per
++// scanline, how long it ran and the bytes it sent; every kBatchLines lines it
++// hands that batch over and carries on while the worker runs the 68000 and the
++// sound chips through it, line by line, giving each byte at the line it was
++// sent. The bytes the board sends back reach the CPU board at the next
++// hand-over, a few scanlines late: less than one byte's time on the serial
++// line itself. At the end of a frame the CPU board waits for the last batch,
++// so the samples, a save state or a reset always see the board at rest.
++
++struct Model2Original::SoundWorker {
++    static constexpr u32 kBatchLines = 8;
++
++    struct Batch {
++        std::vector<u32>                    line_cycles;  ///< Host cycles per scanline.
++        std::vector<std::pair<u32, u8>>     tx;           ///< (line in batch, byte).
++        void clear()
++        {
++            line_cycles.clear();
++            tx.clear();
++        }
++    };
++
++    explicit SoundWorker(M1Audio& board) : m_board(board)
++    {
++        m_thread = std::thread([this] { loop(); });
++    }
++
++    ~SoundWorker()
++    {
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_quit = true;
++        }
++        m_cv.notify_all();
++        if (m_thread.joinable()) {
++            m_thread.join();
++        }
++    }
++
++    /// Called on the worker for each byte the board sends back.
++    void rx(u8 value) { m_rx_out.push_back(value); }
++
++    /// The CPU board's side: wait for the batch in flight, then return the bytes
++    /// it sent back (valid until the next call).
++    std::vector<u8>& wait_idle()
++    {
++        std::unique_lock<std::mutex> lock(m_mutex);
++        m_done_cv.wait(lock, [this] { return !m_busy; });
++        m_rx_taken.swap(m_rx_out);
++        m_rx_out.clear();
++        return m_rx_taken;
++    }
++
++    /// Hand `building` over (it comes back empty). Call after wait_idle().
++    void submit(Batch& building)
++    {
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            std::swap(m_active, building);
++            m_busy = true;
++        }
++        building.clear();
++        m_cv.notify_one();
++    }
++
++private:
++    void loop()
++    {
++#if defined(__ANDROID__)
++        // Like the emulation thread: ahead of everything but audio output.
++        setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -10);
++#endif
++        std::unique_lock<std::mutex> lock(m_mutex);
++        for (;;) {
++            m_cv.wait(lock, [this] { return m_busy || m_quit; });
++            if (m_quit) {
++                return;
++            }
++            lock.unlock();
++            usize next = 0;
++            for (u32 line = 0; line < m_active.line_cycles.size(); ++line) {
++                while (next < m_active.tx.size() && m_active.tx[next].first == line) {
++                    m_board.write_txd(m_active.tx[next].second);
++                    ++next;
++                }
++                m_board.run(m_active.line_cycles[line]);
++            }
++            for (; next < m_active.tx.size(); ++next) {
++                m_board.write_txd(m_active.tx[next].second);
++            }
++            lock.lock();
++            m_busy = false;
++            m_done_cv.notify_one();
++        }
++    }
++
++    M1Audio&                m_board;
++    std::thread             m_thread;
++    std::mutex              m_mutex;
++    std::condition_variable m_cv;
++    std::condition_variable m_done_cv;
++    bool                    m_busy = false;
++    bool                    m_quit = false;
++    Batch                   m_active;
++    std::vector<u8>         m_rx_out;
++    std::vector<u8>         m_rx_taken;
++
++public:
++    Batch building;  ///< Filled by the CPU board between hand-overs.
++};
++
+ Model2Original::Model2Original() : m_cpu(*this) {}
+ 
+ Model2Original::~Model2Original() = default;
+ 
++void Model2Original::sound_line_done(u32 host_cycles, bool frame_end)
++{
++    if (!m_sound_worker) {
++        CoreScope scope(m_core_profile, m_core_profile.sound_ns);
++        m_m1audio.run(host_cycles);
++        return;
++    }
++    SoundWorker& w = *m_sound_worker;
++    w.building.line_cycles.push_back(host_cycles);
++    if (!frame_end && w.building.line_cycles.size() < SoundWorker::kBatchLines) {
++        return;
++    }
++    CoreScope scope(m_core_profile, m_core_profile.sound_ns);
++    for (const u8 value : w.wait_idle()) {
++        m_uart.write_rxd(value);
++    }
++    w.submit(w.building);
++    if (frame_end) {
++        // The frame's last lines: wait, so nothing runs past the frame.
++        for (const u8 value : w.wait_idle()) {
++            m_uart.write_rxd(value);
++        }
++    }
++}
++
+ bool Model2Original::init(const rom::GameSpec& game, rom::RomSet roms)
+ {
+     m_game = game;
+@@ -270,8 +418,28 @@ bool Model2Original::init(const rom::GameSpec& game, rom::RomSet roms)
+     if (const auto it = kSoundGain.find(game.name); it != kSoundGain.end()) {
+         m_m1audio.set_gain(it->second);
+     }
+-    m_uart.set_tx_handler([this](u8 value) { m_m1audio.write_txd(value); });
+-    m_m1audio.set_rxd_handler([this](u8 value) { m_uart.write_rxd(value); });
++#if defined(__ANDROID__)
++    // The sound board on another core, where there is one to spare.
++    if (m_m1audio.present() && std::thread::hardware_concurrency() >= 2) {
++        m_sound_worker = std::make_unique<SoundWorker>(m_m1audio);
++        SM2_INFO("model2o: sound board on its own thread");
++    }
++#endif
++    m_uart.set_tx_handler([this](u8 value) {
++        if (m_sound_worker) {
++            auto& b = m_sound_worker->building;
++            b.tx.emplace_back(static_cast<u32>(b.line_cycles.size()), value);
++        } else {
++            m_m1audio.write_txd(value);
++        }
++    });
++    m_m1audio.set_rxd_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->rx(value);   // on the worker; handed over later
++        } else {
++            m_uart.write_rxd(value);
++        }
++    });
+     m_uart.set_ready_handler([this] { sound_ready_w(); });
+ 
+     SM2_INFO("model2o: %s board, %s", rom::board_name(game.board), game.title.c_str());
+@@ -408,10 +576,7 @@ void Model2Original::run_frame()
+         }
+ 
+         // The sound board shares only the serial line, so a scanline is fine enough.
+-        {
+-            CoreScope scope(m_core_profile, m_core_profile.sound_ns);
+-            m_m1audio.run(static_cast<u32>(m_cycles - line_start));
+-        }
++        sound_line_done(static_cast<u32>(m_cycles - line_start), line + 1 == kVerticalTotal);
+ 
+         // TxRDY and RxRDY are levels: the program enables the transmitter before
+         // unmasking the interrupt, so they must be resampled every scanline.
+diff --git a/src/hw/model2_original.h b/src/hw/model2_original.h
+index a45e5c8..09a1c7d 100644
+--- a/src/hw/model2_original.h
++++ b/src/hw/model2_original.h
+@@ -35,6 +35,7 @@
+ 
+ #include <array>
+ #include <map>
++#include <memory>
+ #include <span>
+ #include <string>
+ #include <vector>
+@@ -353,6 +354,14 @@ private:
+     I8251   m_uart;
+     M1Audio m_m1audio;
+ 
++    /// The sound board on a second thread (Android): it runs a few scanlines
++    /// behind the CPU board, in batches, while the CPU board goes on. Null
++    /// when the board runs inline. See model2_original.cpp.
++    struct SoundWorker;
++    std::unique_ptr<SoundWorker> m_sound_worker;
++    /// Sends one batch of scanlines to the sound worker (inline when null).
++    void sound_line_done(u32 host_cycles, bool frame_end);
++
+     // -- memory ------------------------------------------------------------
+ 
+     rom::RomSet   m_roms;
 diff --git a/src/main.cpp b/src/main.cpp
-index b4e37dc..3e08552 100644
+index b4e37dc..82f585c 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -61,6 +61,16 @@
@@ -583,34 +825,21 @@ index b4e37dc..3e08552 100644
              if (effective_pause != audio_paused_state) {
                  audio_paused_state = effective_pause;
                  audio.set_paused(effective_pause);
-@@ -2736,7 +2892,26 @@ int main(int argc, char** argv)
+@@ -2736,7 +2892,13 @@ int main(int argc, char** argv)
                  }
                  {
                      auto scope = core::maybe_scope(stage_run_frame, profile_sample);
 +#if defined(__ANDROID__)
-+                    // The per-core split for the speed overlay: a few clock
-+                    // reads per time slice, small next to the cores' work.
-+                    // Sampled one frame in 32, so the clock reads cost nothing
-+                    // the rest of the time.
-+                    static u32 android_profile_tick = 0;
-+                    const bool android_profile = (++android_profile_tick & 31u) == 0;
-+                    machine_any->set_core_profiling(android_profile);
 +                    const u64 emulation_start = SDL_GetTicksNS();
-                     machine_any->run_frame();
-+                    osd::android_emulation_time(SDL_GetTicksNS() - emulation_start);
-+                    if (android_profile) {
-+                        osd::android_core_times(machine_any->i960_stage_nanoseconds(),
-+                                                machine_any->copro_stage_nanoseconds(),
-+                                                machine_iface ? machine_iface->geometry_stage_nanoseconds() : 0,
-+                                                machine_any->sound_stage_nanoseconds());
-+                    }
-+#else
 +                    machine_any->run_frame();
++                    osd::android_emulation_time(SDL_GetTicksNS() - emulation_start);
++#else
+                     machine_any->run_frame();
 +#endif
                  }
                  if (!rewinding) {
                      rewind.capture(*machine_any);
-@@ -2802,12 +2977,34 @@ int main(int argc, char** argv)
+@@ -2802,12 +2964,34 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -636,16 +865,16 @@ index b4e37dc..3e08552 100644
                  auto scope = core::maybe_scope(stage_present_wait, profile_sample);
 +#if defined(__ANDROID__)
 +                const u64 wait_start = SDL_GetTicksNS();
-+                begin_ok = backend->begin_frame();
+                 begin_ok = backend->begin_frame();
 +                osd::android_present_wait(SDL_GetTicksNS() - wait_start);
 +                osd::android_mark(-1);
 +#else
-                 begin_ok = backend->begin_frame();
++                begin_ok = backend->begin_frame();
 +#endif
              }
              if (!begin_ok && backend->device_lost()) {
                  SM2_ERROR("the GPU driver reset the device; quitting. If it happens again, try "
-@@ -2930,6 +3127,10 @@ int main(int argc, char** argv)
+@@ -2930,6 +3114,10 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -656,7 +885,7 @@ index b4e37dc..3e08552 100644
              // Command recording starts here and ends after the present below. Not
              // timed when drawing in software, which records no GPU drawing.
              if (m3_async) {
-@@ -3002,6 +3203,10 @@ int main(int argc, char** argv)
+@@ -3002,6 +3190,10 @@ int main(int argc, char** argv)
                  backend->composite_native_frame(video.background(), skip_3d);
              }
  
@@ -667,7 +896,7 @@ index b4e37dc..3e08552 100644
              // Read back the finished native frame before it is scaled.
              // Model 3 async shows the frame emulated by the pass before.
              const u32  shown_frame = frames_presented - std::min(frames_presented, m3_lag);
-@@ -3070,6 +3275,10 @@ int main(int argc, char** argv)
+@@ -3070,6 +3262,10 @@ int main(int argc, char** argv)
  
              // Then the one magnification, into the swapchain.
              backend->blit_to_swapchain();
@@ -678,7 +907,7 @@ index b4e37dc..3e08552 100644
              // Command recording ends here; the GUI overlay is left out.
              record_scope.reset();
  
-@@ -3110,6 +3319,15 @@ int main(int argc, char** argv)
+@@ -3110,6 +3306,15 @@ int main(int argc, char** argv)
                      g.timestamp = s.timestamp;
                      gui_slots.push_back(std::move(g));
                  }
@@ -694,7 +923,7 @@ index b4e37dc..3e08552 100644
                  gui.set_state_slots(true, std::move(gui_slots));
              } else {
                  gui.set_state_slots(machine_any != nullptr, {});
-@@ -3122,6 +3340,20 @@ int main(int argc, char** argv)
+@@ -3122,6 +3327,20 @@ int main(int argc, char** argv)
              const bool gui_active =
                  gui.draw(options.config, gpu_names, pacer.measured_hz(),
                          use_software_renderer ? "Software" : gpu_backend_name, &input);
@@ -715,7 +944,7 @@ index b4e37dc..3e08552 100644
              // An overlay Save/Load/Delete button is serviced like the hotkeys.
              if (std::optional<osd::Gui::StateRequest> req = gui.take_pending_state_request()) {
                  using A  = osd::Gui::StateRequest::Action;
-@@ -3139,8 +3371,13 @@ int main(int argc, char** argv)
+@@ -3139,8 +3358,13 @@ int main(int argc, char** argv)
              if (!settings_was_visible && gui.visible()) {
                  list_inputs_at_open = list_inputs();
              }
@@ -730,7 +959,7 @@ index b4e37dc..3e08552 100644
                  show_picker();
              }
              settings_was_visible = gui.visible();
-@@ -3148,11 +3385,19 @@ int main(int argc, char** argv)
+@@ -3148,11 +3372,19 @@ int main(int argc, char** argv)
              gui.end_frame();
              backend->draw_overlay(gui_active);
  
@@ -750,7 +979,7 @@ index b4e37dc..3e08552 100644
              if (!end_frame_ok) {
                  SM2_ERROR("frame submission failed");
                  exit_code = 1;
-@@ -3164,6 +3409,9 @@ int main(int argc, char** argv)
+@@ -3164,6 +3396,9 @@ int main(int argc, char** argv)
              // submitted: save NVRAM, wait for the GPU, drop the machine.
              if (return_to_picker_requested) {
                  return_to_picker_requested = false;
@@ -760,7 +989,7 @@ index b4e37dc..3e08552 100644
                  async_soft.forget_machine();
                  if (machine_any != nullptr) {
                      machine_any->save_nvram();
-@@ -3349,6 +3597,9 @@ int main(int argc, char** argv)
+@@ -3349,6 +3584,9 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -770,7 +999,7 @@ index b4e37dc..3e08552 100644
              // Last thing in the loop, so the wait absorbs the whole frame's cost.
              frames_written_off += pacer.wait();
  
-@@ -3368,6 +3619,10 @@ int main(int argc, char** argv)
+@@ -3368,6 +3606,10 @@ int main(int argc, char** argv)
              }
          }
  
@@ -934,7 +1163,7 @@ index 720a708..7137b60 100644
  
  }  // namespace sm2::osd
 diff --git a/src/osd/gui.cpp b/src/osd/gui.cpp
-index dd63b58..6fc0566 100644
+index dd63b58..1fb24e0 100644
 --- a/src/osd/gui.cpp
 +++ b/src/osd/gui.cpp
 @@ -21,6 +21,9 @@
@@ -1143,7 +1372,7 @@ index dd63b58..6fc0566 100644
  
      kit.begin_group(tr("Support development"));
      {
-@@ -3916,6 +4024,37 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3916,6 +4024,22 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      const ImVec2         margin{10.0F, 10.0F};
  
      // Sized to fit rather than fixed, so a longer renderer label never clips.
@@ -1151,27 +1380,12 @@ index dd63b58..6fc0566 100644
 +    // Top centre, clear of the EXIT button, with the speed and where a frame's
 +    // time goes: EMU is the emulation alone, FRAME all of a frame's work. EMU
 +    // near FRAME and above 17.4 ms: the processor is the limit.
-+    // Third line, the drawing after begin_frame: SUB palette, tilemaps and the
-+    // polygon upload; DRAW the 3D pass and composite; BLIT the scaling to the
-+    // screen; GUI the overlay; SWAP handing the frame to the display.
-+    // Second line, the emulation split: CPU the i960, TGP the geometry
-+    // co-processor, GEO the polygon build, SND the sound board; WAIT the time
-+    // spent waiting for the GPU to take the next frame.
-+    char text[256];
-+    std::snprintf(text, sizeof(text),
-+                  "%.1f FPS  %d%%  EMU %.1f ms  FRAME %.1f ms  [%s]\n"
-+                  "CPU %.1f  TGP %.1f  GEO %.1f  SND %.1f  |  WAIT %.1f\n"
-+                  "SUB %.1f  DRAW %.1f  BLIT %.1f  GUI %.1f  SWAP %.1f",
++    char text[128];
++    std::snprintf(text, sizeof(text), "%.1f FPS  %d%%  EMU %.1f ms  FRAME %.1f ms  [%s]",
 +                  static_cast<double>(measured_hz),
 +                  static_cast<int>(measured_hz / 57.5245F * 100.0F + 0.5F),
 +                  static_cast<double>(android_emulation_ms()), static_cast<double>(android_frame_ms()),
-+                  renderer_label,
-+                  static_cast<double>(android_stage_ms(0)), static_cast<double>(android_stage_ms(1)),
-+                  static_cast<double>(android_stage_ms(2)), static_cast<double>(android_stage_ms(3)),
-+                  static_cast<double>(android_present_wait_ms()),
-+                  static_cast<double>(android_mark_ms(0)), static_cast<double>(android_mark_ms(1)),
-+                  static_cast<double>(android_mark_ms(2)), static_cast<double>(android_mark_ms(3)),
-+                  static_cast<double>(android_mark_ms(4)));
++                  renderer_label);
 +    const ImVec2 text_size = ImGui::CalcTextSize(text);
 +    const ImVec2 padding{8.0F, 4.0F};
 +    const ImVec2 window_size{text_size.x + padding.x * 2.0F, text_size.y + padding.y * 2.0F};
@@ -1181,7 +1395,7 @@ index dd63b58..6fc0566 100644
      char text[64];
      std::snprintf(text, sizeof(text), "%.1f FPS  [%s]", static_cast<double>(measured_hz),
                   renderer_label);
-@@ -3926,6 +4065,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3926,6 +4050,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      ImGui::SetNextWindowPos(
          ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - window_size.x - margin.x,
                 viewport->WorkPos.y + margin.y));
@@ -1189,7 +1403,7 @@ index dd63b58..6fc0566 100644
      ImGui::SetNextWindowSize(window_size);
      ImGui::SetNextWindowBgAlpha(0.55F);
  
-@@ -4201,6 +4341,90 @@ void Gui::draw_sinden_border(const Config& config)
+@@ -4201,6 +4326,90 @@ void Gui::draw_sinden_border(const Config& config)
      list->AddRectFilled(ImVec2(x1 - t, y0), ImVec2(x1, y1), colour);        // right
  }
  
@@ -1280,7 +1494,7 @@ index dd63b58..6fc0566 100644
  // ---------------------------------------------------------------------------
  // Directory picker (Paths tab "Browse..." buttons)
  // ---------------------------------------------------------------------------
-@@ -4211,12 +4435,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
+@@ -4211,12 +4420,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
  
      m_dir_picker_target = target;
  
@@ -1298,7 +1512,7 @@ index dd63b58..6fc0566 100644
  #else
          const char* home = std::getenv("HOME");
  #endif
-@@ -4274,11 +4503,37 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4274,11 +4488,37 @@ void Gui::draw_dir_picker_popup(Config& config)
          ImGui::OpenPopup(tr_id("Choose Directory"));
      }
  
@@ -1338,7 +1552,7 @@ index dd63b58..6fc0566 100644
  
      char buf[1024];
      std::snprintf(buf, sizeof buf, "%s", m_dir_picker_path.c_str());
-@@ -4317,8 +4572,13 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4317,8 +4557,13 @@ void Gui::draw_dir_picker_popup(Config& config)
  
      if (ImGui::BeginChild("##dirlist",
                            ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2), true)) {
@@ -1353,7 +1567,7 @@ index dd63b58..6fc0566 100644
                  m_dir_picker_path = (current / name).string();
                  refresh_dir_picker_entries();
              }
-@@ -4490,6 +4750,11 @@ namespace {
+@@ -4490,6 +4735,11 @@ namespace {
  
  void Gui::draw_picker(Config& config)
  {
@@ -1365,7 +1579,7 @@ index dd63b58..6fc0566 100644
      poll_scraper_and_load_metadata();
  
      // Show the pointer in case a previous state (light-gun mode) hid it.
-@@ -4820,7 +5085,12 @@ void Gui::draw_picker(Config& config)
+@@ -4820,7 +5070,12 @@ void Gui::draw_picker(Config& config)
          }
          if (entry.art_state == PickerEntry::Art::Unknown && m_picker_backend != nullptr && m_picker_scraper != nullptr) {
              const Scraper::Metadata meta = m_picker_scraper->load_metadata(entry.name, entry.title);

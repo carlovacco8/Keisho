@@ -238,7 +238,7 @@ float g_frame_ms     = 0.0f;
 // Frame skip: time owed against the machine's frame period, in ns.
 constexpr s64 kFramePeriodNs = 17'384'000;  // 57.52 Hz
 s64  g_debt_ns     = 0;
-bool g_last_skipped = false;
+int  g_skipped_in_row = 0;
 
 void add_debt(u64 frame_ns)
 {
@@ -340,12 +340,14 @@ void android_emulation_time(u64 nanoseconds)
 
 bool android_skip_frame(u64 elapsed_ns)
 {
-    // Never two in a row: at least every other frame is shown.
-    if (g_last_skipped || g_debt_ns <= 0) {
-        g_last_skipped = false;
+    // At most two in a row, and two only when more than a whole frame behind
+    // (a hot, slowed-down device): one frame in three is always shown.
+    const int allowed = g_debt_ns > kFramePeriodNs ? 2 : 1;
+    if (g_skipped_in_row >= allowed || g_debt_ns <= 0) {
+        g_skipped_in_row = 0;
         return false;
     }
-    g_last_skipped = true;
+    ++g_skipped_in_row;
     add_debt(elapsed_ns);
     return true;
 }
