@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- ES-DE (Android): where to find M2 NEXUS. Copy into ES-DE/custom_systems/ -->
+<ruleList>
+    <emulator name="M2NEXUS">
+        <!-- Sega Model 2 emulator M2 NEXUS -->
+        <rule type="androidpackage">
+            <entry>io.github.carlovacco8.keisho/io.github.carlovacco8.keisho.KeishoActivity</entry>
+        </rule>
+    </emulator>
+</ruleList>

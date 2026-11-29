@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- ES-DE (Android): the Sega Model 2 system started with M2 NEXUS.
+     Copy into ES-DE/custom_systems/ next to es_find_rules.xml.
+     The ROMs go in the model2 folder of ES-DE's ROMs directory, as zip sets
+     (parent sets such as daytona.zip in the same folder as their clones). -->
+<systemList>
+    <system>
+        <name>model2</name>
+        <fullname>Sega Model 2</fullname>
+        <path>%ROMPATH%/model2</path>
+        <extension>.zip .ZIP</extension>
+        <command label="M2 NEXUS (Standalone)">%EMULATOR_M2NEXUS% %ACTION%=android.intent.action.MAIN %EXTRA_ROM%=%ROM%</command>
+        <platform>arcade</platform>
+        <theme>model2</theme>
+    </system>
+</systemList>
