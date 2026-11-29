@@ -8,8 +8,11 @@
         <name>model2</name>
         <fullname>Sega Model 2</fullname>
         <path>%ROMPATH%/model2</path>
-        <extension>.zip .ZIP</extension>
+        <extension>.7z .7Z .zip .ZIP</extension>
         <command label="M2 NEXUS (Standalone)">%EMULATOR_M2NEXUS% %ACTION%=android.intent.action.MAIN %EXTRA_ROM%=%ROM%</command>
+        <!-- ES-DE's own Model 2 choices, kept as alternatives. -->
+        <command label="MAME - Current">%EMULATOR_RETROARCH% %EXTRA_CONFIGFILE%=%EXTERNALDATA%/Android/data/%ANDROIDPACKAGE%/files/retroarch.cfg %EXTRA_LIBRETRO%=%INTERNALDATA%/%ANDROIDPACKAGE%/cores/mamearcade_libretro_android.so %EXTRA_ROM%=%ROM%</command>
+        <command label="MAME4droid Current (Standalone)">%EMULATOR_MAME4DROID-CURRENT% %ACTION%=android.intent.action.VIEW %EXTRA_cli_params%="-rompath '%GAMEDIRRAW%;%ROMPATHRAW%/model2'" %DATA%=%ROMPROVIDER%</command>
         <platform>arcade</platform>
         <theme>model2</theme>
     </system>
