@@ -293,6 +293,25 @@ void android_boost_emulation_thread()
     }
 }
 
+namespace {
+float g_stage_ms[4]     = {};
+float g_present_wait_ms = 0.0f;
+}  // namespace
+
+void android_core_times(u64 i960, u64 copro, u64 geometry, u64 sound)
+{
+    smooth(g_stage_ms[0], i960);
+    smooth(g_stage_ms[1], copro);
+    smooth(g_stage_ms[2], geometry);
+    smooth(g_stage_ms[3], sound);
+}
+
+float android_stage_ms(int stage) { return stage >= 0 && stage < 4 ? g_stage_ms[stage] : 0.0f; }
+
+void android_present_wait(u64 nanoseconds) { smooth(g_present_wait_ms, nanoseconds); }
+
+float android_present_wait_ms() { return g_present_wait_ms; }
+
 float android_emulation_ms() { return g_emulation_ms; }
 float android_frame_ms() { return g_frame_ms; }
 

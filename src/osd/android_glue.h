@@ -73,6 +73,15 @@ void android_emulation_time(u64 nanoseconds);
 [[nodiscard]] float android_emulation_ms();
 [[nodiscard]] float android_frame_ms();
 
+/// The emulation split of the last frames, for the speed overlay:
+/// i960, copro (TGP), geometry and sound board times, in ns.
+void android_core_times(u64 i960, u64 copro, u64 geometry, u64 sound);
+/// Smoothed milliseconds of stage 0 i960, 1 copro, 2 geometry, 3 sound.
+[[nodiscard]] float android_stage_ms(int stage);
+/// How long the GPU backend's begin_frame() waited.
+void android_present_wait(u64 nanoseconds);
+[[nodiscard]] float android_present_wait_ms();
+
 /// Tells the Java side whether Keisho's settings are open, so the on-screen
 /// controls step aside while they are. Call when it changes.
 void android_menu_changed(bool open);
