@@ -300,10 +300,12 @@ float g_present_wait_ms = 0.0f;
 
 void android_core_times(u64 i960, u64 copro, u64 geometry, u64 sound)
 {
-    smooth(g_stage_ms[0], i960);
-    smooth(g_stage_ms[1], copro);
-    smooth(g_stage_ms[2], geometry);
-    smooth(g_stage_ms[3], sound);
+    // Sampled every 32nd frame: a faster average, so it still follows the game.
+    const u64 values[4] = {i960, copro, geometry, sound};
+    for (int i = 0; i < 4; ++i) {
+        const float ms = static_cast<float>(values[i]) / 1.0e6f;
+        g_stage_ms[i]  = g_stage_ms[i] <= 0.0f ? ms : g_stage_ms[i] + (ms - g_stage_ms[i]) * 0.3f;
+    }
 }
 
 float android_stage_ms(int stage) { return stage >= 0 && stage < 4 ? g_stage_ms[stage] : 0.0f; }
