@@ -312,6 +312,22 @@ void android_present_wait(u64 nanoseconds) { smooth(g_present_wait_ms, nanosecon
 
 float android_present_wait_ms() { return g_present_wait_ms; }
 
+namespace {
+u64   g_mark_last   = 0;
+float g_mark_ms[5]  = {};
+}  // namespace
+
+void android_mark(int slot)
+{
+    const u64 now = SDL_GetTicksNS();
+    if (slot >= 0 && slot < 5 && g_mark_last != 0) {
+        smooth(g_mark_ms[slot], now - g_mark_last);
+    }
+    g_mark_last = now;
+}
+
+float android_mark_ms(int slot) { return slot >= 0 && slot < 5 ? g_mark_ms[slot] : 0.0f; }
+
 float android_emulation_ms() { return g_emulation_ms; }
 float android_frame_ms() { return g_frame_ms; }
 

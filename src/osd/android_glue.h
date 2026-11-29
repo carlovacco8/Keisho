@@ -81,6 +81,10 @@ void android_core_times(u64 i960, u64 copro, u64 geometry, u64 sound);
 /// How long the GPU backend's begin_frame() waited.
 void android_present_wait(u64 nanoseconds);
 [[nodiscard]] float android_present_wait_ms();
+/// A checkpoint in the drawing: -1 starts, 0..4 record the time since the
+/// last checkpoint into that slot (smoothed).
+void android_mark(int slot);
+[[nodiscard]] float android_mark_ms(int slot);
 
 /// Tells the Java side whether Keisho's settings are open, so the on-screen
 /// controls step aside while they are. Call when it changes.
