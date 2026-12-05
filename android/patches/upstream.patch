@@ -230,13 +230,21 @@ index 9870317..4c2cd0c 100644
        </region>
        <region name="audiocpu" size="0x80000" stride="2" chunk="2" byte_swap="true">
 diff --git a/data/lang/it.po b/data/lang/it.po
-index a644901..6013c7a 100644
+index a644901..22fd66b 100644
 --- a/data/lang/it.po
 +++ b/data/lang/it.po
-@@ -15,6 +15,26 @@ msgstr ""
+@@ -15,6 +15,34 @@ msgstr ""
  "X-Language-Name: Italiano\n"
  "X-Language-Name-English: Italian\n"
  
++#: M2 NEXUS
++msgid "Model 3 pipeline"
++msgstr "Pipeline Model 3"
++
++#: M2 NEXUS
++msgid "Emulate each frame on another core while the frame before is drawn. Faster, same input delay."
++msgstr "Emula ogni fotogramma su un altro core mentre si disegna quello prima. Più veloce, stesso ritardo dei comandi."
++
 +#: M2 NEXUS
 +#, no-c-format
 +msgid "On a 60 or 120 Hz screen the game runs at the screen's rate, about 4% faster than the arcade board, sound included, and every frame is shown once: smooth motion. If the device cannot keep up with a game, it goes back to the board's own 57.5 Hz by itself."
@@ -308,13 +316,17 @@ index 86a9858..3274dea 100644
      install(TARGETS keisho RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
      install(FILES "${CMAKE_SOURCE_DIR}/data/games.xml"
 diff --git a/src/core/config.cpp b/src/core/config.cpp
-index 37bbbc9..7c288b5 100644
+index 37bbbc9..bc730a8 100644
 --- a/src/core/config.cpp
 +++ b/src/core/config.cpp
-@@ -523,6 +523,10 @@ bool load_config(const std::string& path, Config* out, std::vector<std::string>*
+@@ -523,6 +523,14 @@ bool load_config(const std::string& path, Config* out, std::vector<std::string>*
              if (!parse_bool(value, &out->vsync)) {
                  bad_value();
              }
++        } else if (key == "model3_pipeline") {
++            if (!parse_bool(value, &out->model3_pipeline)) {
++                bad_value();
++            }
 +        } else if (key == "display_sync") {
 +            if (!parse_bool(value, &out->display_sync)) {
 +                bad_value();
@@ -322,19 +334,20 @@ index 37bbbc9..7c288b5 100644
          } else if (key == "throttle") {
              if (!parse_bool(value, &out->throttle)) {
                  bad_value();
-@@ -1088,6 +1092,7 @@ bool save_config(const std::string& path, const Config& config)
+@@ -1088,6 +1096,8 @@ bool save_config(const std::string& path, const Config& config)
          << "graphics_backend = " << config.graphics_backend << "\n"
          << "gpu = " << config.gpu << "\n"
          << "vsync = " << bool_text(config.vsync) << "\n"
 +        << "display_sync = " << bool_text(config.display_sync) << "\n"
++        << "model3_pipeline = " << bool_text(config.model3_pipeline) << "\n"
          << "throttle = " << bool_text(config.throttle) << "\n"
          << "fullscreen = " << bool_text(config.fullscreen) << "\n"
          << "fullscreen_resolution = " << config.fullscreen_resolution << "\n"
 diff --git a/src/core/config.h b/src/core/config.h
-index 3a742fe..e4429c7 100644
+index 3a742fe..95e6a3a 100644
 --- a/src/core/config.h
 +++ b/src/core/config.h
-@@ -69,6 +69,12 @@ struct Config {
+@@ -69,6 +69,17 @@ struct Config {
      /// present quantises frame times to the refresh.
      bool vsync = false;
  
@@ -343,6 +356,11 @@ index 3a742fe..e4429c7 100644
 +    /// frame is shown once: smooth motion. Falls back to the machine's own
 +    /// 57.5 Hz, paced by the clock, when the device cannot keep up.
 +    bool display_sync = true;
++
++    /// M2 NEXUS (Android): Model 3 with the async build runs the machine's
++    /// frame on its own core while the frame before is drawn; much faster on
++    /// devices where drawing takes as long as emulating.
++    bool model3_pipeline = true;
 +
      /// Hold the machine to its own 57.5245 Hz; off runs as fast as the host can.
      bool throttle = true;
@@ -1426,20 +1444,21 @@ index 0000000..0044131
 +
 +}  // namespace sm2::hw
 diff --git a/src/main.cpp b/src/main.cpp
-index b4e37dc..e05b3da 100644
+index b4e37dc..581ac6e 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -46,6 +46,9 @@
+@@ -46,6 +46,10 @@
  #include "osd/frame_pacer.h"
  #include "osd/gui.h"
  #include "osd/i18n.h"
 +#if defined(__ANDROID__)
++#include "osd/frame_job.h"
 +#include "cpu/ppc/ppc_jit_arm64.h"
 +#endif
  #include "osd/input.h"
  #include "osd/scraper.h"
  #include "osd/window.h"
-@@ -61,6 +64,16 @@
+@@ -61,6 +65,16 @@
  #include <memory>
  
  #include <SDL3/SDL.h>
@@ -1456,7 +1475,7 @@ index b4e37dc..e05b3da 100644
  
  #include <imgui_impl_sdl3.h>
  
-@@ -754,7 +767,7 @@ struct LoadedMachine {
+@@ -754,7 +768,7 @@ struct LoadedMachine {
  /// merged romset keeps every revision in the parent's archive.
  [[nodiscard]] std::optional<std::filesystem::path> find_set_archive(
      const sm2::rom::GameDatabase& database, const sm2::Config& config,
@@ -1465,7 +1484,7 @@ index b4e37dc..e05b3da 100644
  {
      const std::filesystem::path dir(rom_dir_for(database, config, name));
      if (dir.empty()) {
-@@ -774,6 +787,9 @@ struct LoadedMachine {
+@@ -774,6 +788,9 @@ struct LoadedMachine {
      if (std::optional<std::filesystem::path> own = archive_named(name)) {
          return own;
      }
@@ -1475,7 +1494,7 @@ index b4e37dc..e05b3da 100644
      const sm2::rom::GameSpec* game = database.find(name);
      if (game == nullptr || game->parent.empty()) {
          return std::nullopt;
-@@ -802,6 +818,17 @@ struct LoadedMachine {
+@@ -802,6 +819,17 @@ struct LoadedMachine {
      if (!result.has_value()) {
          return std::nullopt;
      }
@@ -1493,7 +1512,7 @@ index b4e37dc..e05b3da 100644
  
      LoadedMachine out;
      out.game          = result->game;
-@@ -926,6 +953,10 @@ int main(int argc, char** argv)
+@@ -926,6 +954,10 @@ int main(int argc, char** argv)
  {
      using namespace sm2;
  
@@ -1504,7 +1523,7 @@ index b4e37dc..e05b3da 100644
  #if defined(_WIN32)
      attach_windows_console();
  #endif
-@@ -1368,10 +1399,18 @@ int main(int argc, char** argv)
+@@ -1368,10 +1400,18 @@ int main(int argc, char** argv)
              return 1;
          }
          if (!machine_any->load_state(options.load_state)) {
@@ -1524,7 +1543,7 @@ index b4e37dc..e05b3da 100644
      }
  
      // -- headless boot test ------------------------------------------------
-@@ -2014,16 +2053,68 @@ int main(int argc, char** argv)
+@@ -2014,16 +2054,68 @@ int main(int argc, char** argv)
  
          // Build the picker's entry list from the launchable sets and turn it on.
          // Used at startup and when Esc unloads a game to return here.
@@ -1595,7 +1614,7 @@ index b4e37dc..e05b3da 100644
                  entry.name   = game.name;
                  entry.title  = game.title;
                  entry.system = game.board == rom::Board::Model1 ? "Model 1"
-@@ -2203,6 +2294,15 @@ int main(int argc, char** argv)
+@@ -2203,6 +2295,15 @@ int main(int argc, char** argv)
          bool audio_paused_state = false; ///< Effective pause, to pause audio and pacer on change.
          bool fast_forward       = false;
          bool running            = true;
@@ -1611,7 +1630,7 @@ index b4e37dc..e05b3da 100644
          bool quit_key_pressed   = false;  ///< The quit key went down during this run.
          bool screenshot_requested = false;  ///< Serviced next frame.
  
-@@ -2245,6 +2345,37 @@ int main(int argc, char** argv)
+@@ -2245,6 +2346,37 @@ int main(int argc, char** argv)
              std::string slot;
          };
          std::optional<StateAction> state_action;
@@ -1649,7 +1668,42 @@ index b4e37dc..e05b3da 100644
          bool settings_was_visible = gui.visible();  ///< Settings visibility, last frame.
          // What the game list is built from, as it was when the settings opened:
          // the list is rebuilt only when one of these changed there.
-@@ -2385,6 +2516,9 @@ int main(int argc, char** argv)
+@@ -2357,7 +2489,34 @@ int main(int argc, char** argv)
+             return bound != SDLK_UNKNOWN && key.key == bound;
+         };
+ 
++#if defined(__ANDROID__)
++        // M2 NEXUS: the machine's frame on its own thread while this one draws
++        // the frame before (Model 3, see Config::model3_pipeline). after_run
++        // is this frame's bookkeeping once the machine is done; join_emu waits
++        // for a frame in flight and does it. Declared after the machine, so it
++        // goes first and waits for any frame in flight.
++        osd::FrameJob             emu_job;
++        bool                      emu_pending = false;
++        std::function<bool()>     after_run_pending;
++        const auto join_emu = [&]() -> bool {
++            if (!emu_pending) {
++                return true;
++            }
++            emu_job.wait();
++            emu_pending = false;
++            return after_run_pending();
++        };
++#endif
+         while (running) {
++#if defined(__ANDROID__)
++            // Nothing touches the machine while its frame runs. Every path
++            // through the frame joins it already; this is only a safety net
++            // (the frame's bookkeeping belongs to that iteration, so not here).
++            if (emu_pending) {
++                emu_job.wait();
++                emu_pending = false;
++            }
++#endif
+             const u64 frame_start_ns = SDL_GetTicksNS();
+ 
+             // Inputs in the background, as the wheel settings last set it.
+@@ -2385,6 +2544,9 @@ int main(int argc, char** argv)
  
              SDL_Event event;
              while (SDL_PollEvent(&event)) {
@@ -1659,7 +1713,7 @@ index b4e37dc..e05b3da 100644
                  // Let ImGui see every event, bar a key the System tab is
                  // binding, which its keyboard navigation would also press.
                  if (event.type != SDL_EVENT_KEY_DOWN || !gui.visible() || !gui.capturing_key()) {
-@@ -2396,6 +2530,25 @@ int main(int argc, char** argv)
+@@ -2396,6 +2558,25 @@ int main(int argc, char** argv)
                  }
  
                  switch (event.type) {
@@ -1685,7 +1739,7 @@ index b4e37dc..e05b3da 100644
                      case SDL_EVENT_QUIT:
                          running = false;
                          break;
-@@ -2416,7 +2569,7 @@ int main(int argc, char** argv)
+@@ -2416,7 +2597,7 @@ int main(int argc, char** argv)
                          } else if (is_hotkey(event.key, Config::Hotkey::Exit)) {
                              // Return to the game picker when there is one,
                              // otherwise quit. Serviced after the event loop.
@@ -1694,7 +1748,7 @@ index b4e37dc..e05b3da 100644
                                  return_to_picker_requested = true;
                              } else {
                                  running = false;
-@@ -2443,10 +2596,10 @@ int main(int argc, char** argv)
+@@ -2443,10 +2624,10 @@ int main(int argc, char** argv)
                                         && machine_any != nullptr) {
                                  // Quick-save / quick-load the reserved slot. Only
                                  // with a game running; serviced between frames.
@@ -1707,7 +1761,7 @@ index b4e37dc..e05b3da 100644
                              } else if (is_hotkey(event.key, Config::Hotkey::Fps) && !event.key.repeat) {
                                  options.config.show_fps = !options.config.show_fps;
                              } else if (is_hotkey(event.key, Config::Hotkey::FastForward) && !event.key.repeat) {
-@@ -2474,6 +2627,14 @@ int main(int argc, char** argv)
+@@ -2474,6 +2655,14 @@ int main(int argc, char** argv)
                          // Hotplug and axis motion events are passed on even
                          // with the overlay open, since its calibration needs them.
                          input.handle_event(event);
@@ -1722,7 +1776,7 @@ index b4e37dc..e05b3da 100644
                          break;
                  }
              }
-@@ -2487,7 +2648,7 @@ int main(int argc, char** argv)
+@@ -2487,7 +2676,7 @@ int main(int argc, char** argv)
                  input.update_pad_shortcuts(options.config.pad_shortcuts);
              if (pad_shortcuts.exit) {
                  // As Esc: back to the games when there are some, else quit.
@@ -1731,7 +1785,7 @@ index b4e37dc..e05b3da 100644
                      return_to_picker_requested = true;
                  } else {
                      running = false;
-@@ -2498,15 +2659,72 @@ int main(int argc, char** argv)
+@@ -2498,15 +2687,72 @@ int main(int argc, char** argv)
              }
              if (!gui.visible() && machine_any != nullptr) {
                  if (pad_shortcuts.save) {
@@ -1806,7 +1860,7 @@ index b4e37dc..e05b3da 100644
  
              // Nudge the frame rate toward the audio device's true rate so the queue
              // does not drift; the deadband stops it fighting the per-frame sawtooth.
-@@ -2535,7 +2753,14 @@ int main(int argc, char** argv)
+@@ -2535,7 +2781,14 @@ int main(int argc, char** argv)
  
              // Opening the overlay pauses the game; the manual pause holds
              // independently. Audio and the pacer follow on each transition.
@@ -1821,7 +1875,7 @@ index b4e37dc..e05b3da 100644
              if (effective_pause != audio_paused_state) {
                  audio_paused_state = effective_pause;
                  audio.set_paused(effective_pause);
-@@ -2545,6 +2770,35 @@ int main(int argc, char** argv)
+@@ -2545,6 +2798,35 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -1857,7 +1911,7 @@ index b4e37dc..e05b3da 100644
              outputs.configure(options.config.outputs_network,
                                static_cast<u16>(options.config.outputs_network_port),
                                options.config.outputs_windows);
-@@ -2736,7 +2990,23 @@ int main(int argc, char** argv)
+@@ -2736,8 +3018,41 @@ int main(int argc, char** argv)
                  }
                  {
                      auto scope = core::maybe_scope(stage_run_frame, profile_sample);
@@ -1866,23 +1920,58 @@ index b4e37dc..e05b3da 100644
 +                    // only while it shows (the clock is read many times a frame).
 +                    const bool core_times = options.profile || options.config.show_fps;
 +                    machine_any->set_core_profiling(core_times);
-+                    const u64 emulation_start = SDL_GetTicksNS();
-                     machine_any->run_frame();
-+                    osd::android_emulation_time(SDL_GetTicksNS() - emulation_start);
-+                    if (core_times) {
-+                        osd::android_core_times(machine_any->i960_stage_nanoseconds(),
-+                                                machine_any->copro_stage_nanoseconds(),
-+                                                machine_iface != nullptr ? machine_iface->geometry_stage_nanoseconds() : 0,
-+                                                machine_any->sound_stage_nanoseconds());
++                    const auto timed_run = [machine_any, machine_iface, core_times] {
++                        const u64 emulation_start = SDL_GetTicksNS();
++                        machine_any->run_frame();
++                        osd::android_emulation_time(SDL_GetTicksNS() - emulation_start);
++                        if (core_times) {
++                            osd::android_core_times(
++                                machine_any->i960_stage_nanoseconds(), machine_any->copro_stage_nanoseconds(),
++                                machine_iface != nullptr ? machine_iface->geometry_stage_nanoseconds() : 0,
++                                machine_any->sound_stage_nanoseconds());
++                        }
++                    };
++                    // Model 3 with the async build: what is drawn next is the
++                    // frame before, already built, so the machine can run this
++                    // one on its own thread meanwhile. Joined before the frame
++                    // is handed to the build (or before anything else that
++                    // touches the machine).
++                    if (m3_async && options.config.model3_pipeline && options.run_frames == 0
++                        && options.screenshot.empty()) {
++                        emu_job.start(timed_run);
++                        emu_pending = true;
++                    } else {
++                        timed_run();
 +                    }
 +#else
-+                    machine_any->run_frame();
+                     machine_any->run_frame();
 +#endif
                  }
++#if defined(__ANDROID__)
++                const auto after_run = [&]() -> bool {
++#endif
                  if (!rewinding) {
                      rewind.capture(*machine_any);
-@@ -2802,12 +3072,34 @@ int main(int argc, char** argv)
                  }
+@@ -2798,16 +3113,54 @@ int main(int argc, char** argv)
+                 if (const hw::CpuStatus cpu = machine_any->main_cpu_status(); cpu.faulted) {
+                     SM2_ERROR("stopping: %s", cpu.fault_message.c_str());
+                     exit_code = 1;
++#if defined(__ANDROID__)
++                    return false;
++#else
++                    break;
++#endif
++                }
++#if defined(__ANDROID__)
++                    return true;
++                };
++                if (emu_pending) {
++                    after_run_pending = after_run;
++                } else if (!after_run()) {
+                     break;
+                 }
++#endif
              }
  
 +#if defined(__ANDROID__)
@@ -1896,6 +1985,9 @@ index b4e37dc..e05b3da 100644
 +            if (android_can_skip && !gui.visible() && !paused && !gui.android_paused()
 +                && !state_action.has_value() && !return_to_picker_requested
 +                && osd::android_skip_frame(SDL_GetTicksNS() - frame_start_ns)) {
++                if (!join_emu()) {
++                    break;
++                }
 +                frames_written_off += pacer.wait();
 +                continue;
 +            }
@@ -1916,7 +2008,19 @@ index b4e37dc..e05b3da 100644
              }
              if (!begin_ok && backend->device_lost()) {
                  SM2_ERROR("the GPU driver reset the device; quitting. If it happens again, try "
-@@ -2930,12 +3222,25 @@ int main(int argc, char** argv)
+@@ -2816,6 +3169,11 @@ int main(int argc, char** argv)
+                 break;
+             }
+             if (!begin_ok) {
++#if defined(__ANDROID__)
++                if (!join_emu()) {
++                    break;
++                }
++#endif
+                 // Minimised or the swapchain was rebuilt: yield, and abandon the
+                 // pacing deadline.
+                 SDL_Delay(16);
+@@ -2930,12 +3288,25 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -1931,18 +2035,18 @@ index b4e37dc..e05b3da 100644
                      auto scope = core::maybe_scope(stage_m3_wait, profile_sample);
 +#if defined(__ANDROID__)
 +                    const u64 m3_wait_start = SDL_GetTicksNS();
-                     backend->finish_model3();
++                    backend->finish_model3();
 +                    if (options.config.show_fps) {
 +                        osd::android_model3_times(SDL_GetTicksNS() - m3_wait_start,
 +                                                  static_cast<u64>(backend->model3_build_times().total * 1.0e6));
 +                    }
 +#else
-+                    backend->finish_model3();
+                     backend->finish_model3();
 +#endif
                  }
                  sample_m3_build();
              }
-@@ -3002,6 +3307,10 @@ int main(int argc, char** argv)
+@@ -3002,6 +3373,10 @@ int main(int argc, char** argv)
                  backend->composite_native_frame(video.background(), skip_3d);
              }
  
@@ -1953,7 +2057,21 @@ index b4e37dc..e05b3da 100644
              // Read back the finished native frame before it is scaled.
              // Model 3 async shows the frame emulated by the pass before.
              const u32  shown_frame = frames_presented - std::min(frames_presented, m3_lag);
-@@ -3070,6 +3379,10 @@ int main(int argc, char** argv)
+@@ -3038,6 +3413,13 @@ int main(int argc, char** argv)
+                                             ? static_cast<int>(frames_presented)
+                                             : -1);
+             }
++#if defined(__ANDROID__)
++            // The frame drawn above was the one before; the machine's own
++            // frame must be done before it is handed to the build.
++            if (!join_emu()) {
++                break;
++            }
++#endif
+             // After the dumper's request is taken: its scan runs in the build.
+             if (m3_async) {
+                 submit_m3();
+@@ -3070,6 +3452,10 @@ int main(int argc, char** argv)
  
              // Then the one magnification, into the swapchain.
              backend->blit_to_swapchain();
@@ -1964,7 +2082,7 @@ index b4e37dc..e05b3da 100644
              // Command recording ends here; the GUI overlay is left out.
              record_scope.reset();
  
-@@ -3110,6 +3423,15 @@ int main(int argc, char** argv)
+@@ -3110,6 +3496,15 @@ int main(int argc, char** argv)
                      g.timestamp = s.timestamp;
                      gui_slots.push_back(std::move(g));
                  }
@@ -1980,7 +2098,7 @@ index b4e37dc..e05b3da 100644
                  gui.set_state_slots(true, std::move(gui_slots));
              } else {
                  gui.set_state_slots(machine_any != nullptr, {});
-@@ -3122,6 +3444,20 @@ int main(int argc, char** argv)
+@@ -3122,6 +3517,20 @@ int main(int argc, char** argv)
              const bool gui_active =
                  gui.draw(options.config, gpu_names, pacer.measured_hz(),
                          use_software_renderer ? "Software" : gpu_backend_name, &input);
@@ -2001,7 +2119,7 @@ index b4e37dc..e05b3da 100644
              // An overlay Save/Load/Delete button is serviced like the hotkeys.
              if (std::optional<osd::Gui::StateRequest> req = gui.take_pending_state_request()) {
                  using A  = osd::Gui::StateRequest::Action;
-@@ -3139,8 +3475,13 @@ int main(int argc, char** argv)
+@@ -3139,8 +3548,13 @@ int main(int argc, char** argv)
              if (!settings_was_visible && gui.visible()) {
                  list_inputs_at_open = list_inputs();
              }
@@ -2016,7 +2134,7 @@ index b4e37dc..e05b3da 100644
                  show_picker();
              }
              settings_was_visible = gui.visible();
-@@ -3148,11 +3489,19 @@ int main(int argc, char** argv)
+@@ -3148,11 +3562,19 @@ int main(int argc, char** argv)
              gui.end_frame();
              backend->draw_overlay(gui_active);
  
@@ -2036,7 +2154,7 @@ index b4e37dc..e05b3da 100644
              if (!end_frame_ok) {
                  SM2_ERROR("frame submission failed");
                  exit_code = 1;
-@@ -3164,6 +3513,9 @@ int main(int argc, char** argv)
+@@ -3164,6 +3586,9 @@ int main(int argc, char** argv)
              // submitted: save NVRAM, wait for the GPU, drop the machine.
              if (return_to_picker_requested) {
                  return_to_picker_requested = false;
@@ -2046,7 +2164,7 @@ index b4e37dc..e05b3da 100644
                  async_soft.forget_machine();
                  if (machine_any != nullptr) {
                      machine_any->save_nvram();
-@@ -3349,6 +3701,9 @@ int main(int argc, char** argv)
+@@ -3349,6 +3774,9 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -2056,7 +2174,7 @@ index b4e37dc..e05b3da 100644
              // Last thing in the loop, so the wait absorbs the whole frame's cost.
              frames_written_off += pacer.wait();
  
-@@ -3368,6 +3723,10 @@ int main(int argc, char** argv)
+@@ -3368,6 +3796,10 @@ int main(int argc, char** argv)
              }
          }
  
@@ -2248,8 +2366,112 @@ index 720a708..65f34c8 100644
  };
  
  }  // namespace sm2::osd
+diff --git a/src/osd/frame_job.h b/src/osd/frame_job.h
+new file mode 100644
+index 0000000..cd4c2c1
+--- /dev/null
++++ b/src/osd/frame_job.h
+@@ -0,0 +1,98 @@
++// M2 NEXUS (Android port of Keisho): one job at a time on a thread of its own.
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of a modified version of Keisho, the Sega Model 1, 2 & 3
++// arcade emulator by Daniel Martin (dmanlfc). See LICENSE and NOTICE.
++//
++// Used to run the machine's frame beside the drawing of the frame before
++// (the "pipeline"): start() hands the job over, wait() returns once it ran.
++// The destructor waits for a job in flight.
++
++#pragma once
++
++#include <condition_variable>
++#include <functional>
++#include <mutex>
++#include <thread>
++#include <utility>
++
++#if defined(__ANDROID__)
++#include <sys/resource.h>
++#include <unistd.h>
++#endif
++
++namespace sm2::osd {
++
++class FrameJob {
++public:
++    FrameJob() = default;
++
++    ~FrameJob()
++    {
++        wait();
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_quit = true;
++        }
++        m_cv.notify_all();
++        if (m_thread.joinable()) {
++            m_thread.join();
++        }
++    }
++
++    FrameJob(const FrameJob&)            = delete;
++    FrameJob& operator=(const FrameJob&) = delete;
++
++    /// Run `job` on the worker. The previous one must have been waited for.
++    void start(std::function<void()> job)
++    {
++        if (!m_thread.joinable()) {
++            m_thread = std::thread([this] { loop(); });
++        }
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_job  = std::move(job);
++            m_busy = true;
++        }
++        m_cv.notify_all();
++    }
++
++    /// Wait for the job in flight, if any.
++    void wait()
++    {
++        std::unique_lock<std::mutex> lock(m_mutex);
++        m_done_cv.wait(lock, [this] { return !m_busy; });
++    }
++
++private:
++    void loop()
++    {
++#if defined(__ANDROID__)
++        // The emulation: as urgent as the thread that draws.
++        setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -10);
++#endif
++        std::unique_lock<std::mutex> lock(m_mutex);
++        for (;;) {
++            m_cv.wait(lock, [this] { return m_busy || m_quit; });
++            if (m_quit && !m_busy) {
++                return;
++            }
++            std::function<void()> job = std::move(m_job);
++            lock.unlock();
++            job();
++            lock.lock();
++            m_busy = false;
++            m_done_cv.notify_all();
++        }
++    }
++
++    std::thread             m_thread;
++    std::mutex              m_mutex;
++    std::condition_variable m_cv;
++    std::condition_variable m_done_cv;
++    std::function<void()>   m_job;
++    bool                    m_busy = false;
++    bool                    m_quit = false;
++};
++
++}  // namespace sm2::osd
 diff --git a/src/osd/gui.cpp b/src/osd/gui.cpp
-index dd63b58..ca8ca62 100644
+index dd63b58..4889120 100644
 --- a/src/osd/gui.cpp
 +++ b/src/osd/gui.cpp
 @@ -21,6 +21,9 @@
@@ -2404,7 +2626,7 @@ index dd63b58..ca8ca62 100644
      // A line under the tabs that fades at its ends.
      {
          const float y  = a.y + kit.px(10.0f) + kit.px(34.0f) + kit.px(4.0f);
-@@ -873,6 +956,12 @@ void Gui::page_display(ui::Kit& kit, Config& config, const std::vector<std::stri
+@@ -873,6 +956,15 @@ void Gui::page_display(ui::Kit& kit, Config& config, const std::vector<std::stri
      }
      kit.tip(tr("Waits for the display before showing a frame. Stops tearing; adds up to a frame of delay."));
      kit.toggle(tr("Vsync"), tr("Wait for vertical blank before presenting."), config.vsync);
@@ -2413,11 +2635,14 @@ index dd63b58..ca8ca62 100644
 +               "board, sound included, and every frame is shown once: smooth motion. If the device cannot keep "
 +               "up with a game, it goes back to the board's own 57.5 Hz by itself."));
 +    kit.toggle(tr("Smooth 60 Hz"), tr("Run the game at the screen's refresh rate, with vsync."), config.display_sync);
++    kit.toggle(tr("Model 3 pipeline"),
++               tr("Emulate each frame on another core while the frame before is drawn. Faster, same input delay."),
++               config.model3_pipeline);
 +#endif
      kit.toggle(tr("Fullscreen"), nullptr, config.fullscreen);
      {
          int w = static_cast<int>(config.window_width);
-@@ -1360,6 +1449,13 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
+@@ -1360,6 +1452,13 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
      };
  
      kit.begin_group(tr("Games"));
@@ -2431,7 +2656,7 @@ index dd63b58..ca8ca62 100644
      kit.tip(tr("One zip or 7z per game, named as in MAME. A game launched by name is loaded as <name>.zip or "
                 "<name>.7z from its system's folder; Model 1 and Model 3 fall back to the Model 2 folder."));
      dir_row(tr("Model 1 ROM folder"), nullptr, config.model1_rom_dir, DirPickerTarget::Model1RomDir,
-@@ -1369,6 +1465,7 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
+@@ -1369,6 +1468,7 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
                                                "kept with them."), tr("not set"));
      dir_row(tr("Model 3 ROM folder"), nullptr, config.model3_rom_dir, DirPickerTarget::Model3RomDir,
              tr("Where the Model 3 ROM archives live. Empty means the Model 2 folder."), tr("the Model 2 folder"));
@@ -2439,7 +2664,7 @@ index dd63b58..ca8ca62 100644
      kit.end_group();
  
      kit.begin_group(tr("Saves and pictures"));
-@@ -1509,7 +1606,11 @@ void Gui::page_about(ui::Kit& kit)
+@@ -1509,7 +1609,11 @@ void Gui::page_about(ui::Kit& kit)
          // The name, large, in the accent; the strap line under it.
          const ImVec2 at   = ImGui::GetCursorScreenPos();
          const float  big  = ImGui::GetFontSize() * 2.0f;
@@ -2451,7 +2676,7 @@ index dd63b58..ca8ca62 100644
          list->AddText(ImVec2(at.x + kit.px(2.0f), at.y + big + kit.px(4.0f)), kit.palette().muted,
                        tr("A Sega Model 1, 2 & 3 arcade emulator"));
          ImGui::Dummy(ImVec2(0.0f, big + ImGui::GetFontSize() + kit.px(8.0f)));
-@@ -1519,6 +1620,21 @@ void Gui::page_about(ui::Kit& kit)
+@@ -1519,6 +1623,21 @@ void Gui::page_about(ui::Kit& kit)
      kit.info(tr("Copyright"), nullptr, "2025+ Daniel Martin (dmanlfc)");
      kit.info(tr("Licence"), nullptr, tr("GPL-3.0-or-later with additional terms; see LICENSE and NOTICE."));
      kit.end_group();
@@ -2473,7 +2698,7 @@ index dd63b58..ca8ca62 100644
  
      kit.begin_group(tr("Support development"));
      {
-@@ -3916,6 +4032,53 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3916,6 +4035,53 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      const ImVec2         margin{10.0F, 10.0F};
  
      // Sized to fit rather than fixed, so a longer renderer label never clips.
@@ -2527,7 +2752,7 @@ index dd63b58..ca8ca62 100644
      char text[64];
      std::snprintf(text, sizeof(text), "%.1f FPS  [%s]", static_cast<double>(measured_hz),
                   renderer_label);
-@@ -3926,6 +4089,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3926,6 +4092,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      ImGui::SetNextWindowPos(
          ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - window_size.x - margin.x,
                 viewport->WorkPos.y + margin.y));
@@ -2535,7 +2760,7 @@ index dd63b58..ca8ca62 100644
      ImGui::SetNextWindowSize(window_size);
      ImGui::SetNextWindowBgAlpha(0.55F);
  
-@@ -4201,6 +4365,90 @@ void Gui::draw_sinden_border(const Config& config)
+@@ -4201,6 +4368,90 @@ void Gui::draw_sinden_border(const Config& config)
      list->AddRectFilled(ImVec2(x1 - t, y0), ImVec2(x1, y1), colour);        // right
  }
  
@@ -2626,7 +2851,7 @@ index dd63b58..ca8ca62 100644
  // ---------------------------------------------------------------------------
  // Directory picker (Paths tab "Browse..." buttons)
  // ---------------------------------------------------------------------------
-@@ -4211,12 +4459,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
+@@ -4211,12 +4462,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
  
      m_dir_picker_target = target;
  
@@ -2644,7 +2869,7 @@ index dd63b58..ca8ca62 100644
  #else
          const char* home = std::getenv("HOME");
  #endif
-@@ -4274,11 +4527,37 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4274,11 +4530,37 @@ void Gui::draw_dir_picker_popup(Config& config)
          ImGui::OpenPopup(tr_id("Choose Directory"));
      }
  
@@ -2684,7 +2909,7 @@ index dd63b58..ca8ca62 100644
  
      char buf[1024];
      std::snprintf(buf, sizeof buf, "%s", m_dir_picker_path.c_str());
-@@ -4317,8 +4596,13 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4317,8 +4599,13 @@ void Gui::draw_dir_picker_popup(Config& config)
  
      if (ImGui::BeginChild("##dirlist",
                            ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2), true)) {
@@ -2699,7 +2924,7 @@ index dd63b58..ca8ca62 100644
                  m_dir_picker_path = (current / name).string();
                  refresh_dir_picker_entries();
              }
-@@ -4490,6 +4774,11 @@ namespace {
+@@ -4490,6 +4777,11 @@ namespace {
  
  void Gui::draw_picker(Config& config)
  {
@@ -2711,7 +2936,7 @@ index dd63b58..ca8ca62 100644
      poll_scraper_and_load_metadata();
  
      // Show the pointer in case a previous state (light-gun mode) hid it.
-@@ -4820,7 +5109,12 @@ void Gui::draw_picker(Config& config)
+@@ -4820,7 +5112,12 @@ void Gui::draw_picker(Config& config)
          }
          if (entry.art_state == PickerEntry::Art::Unknown && m_picker_backend != nullptr && m_picker_scraper != nullptr) {
              const Scraper::Metadata meta = m_picker_scraper->load_metadata(entry.name, entry.title);
