@@ -1426,7 +1426,7 @@ index 0000000..0044131
 +
 +}  // namespace sm2::hw
 diff --git a/src/main.cpp b/src/main.cpp
-index b4e37dc..d3624bf 100644
+index b4e37dc..091b52a 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -46,6 +46,9 @@
@@ -1480,13 +1480,13 @@ index b4e37dc..d3624bf 100644
          return std::nullopt;
      }
 +#if defined(__ANDROID__)
-+    // M2 NEXUS on Android plays Sega Model 2 only.
-+    if (result->game.board == rom::Board::Model1 || result->game.board == rom::Board::Model3) {
++    // M2 NEXUS on Android plays Sega Model 2 and Model 3 (Model 1 runs better in MAME).
++    if (result->game.board == rom::Board::Model1) {
 +        if (error != nullptr) {
 +            error->game    = result->game.name;
-+            error->message = "M2 NEXUS plays Sega Model 2 games only.";
++            error->message = "M2 NEXUS plays Sega Model 2 and Model 3 games only.";
 +        }
-+        SM2_WARN("%s is not a Model 2 game; not started", result->game.name.c_str());
++        SM2_WARN("%s is a Model 1 game; not started", result->game.name.c_str());
 +        return std::nullopt;
 +    }
 +#endif
