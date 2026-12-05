@@ -96,6 +96,11 @@ void android_present_wait(u64 nanoseconds);
 /// last checkpoint into that slot (smoothed).
 void android_mark(int slot);
 [[nodiscard]] float android_mark_ms(int slot);
+/// Model 3, for the overlay: how long the frame waited for its 3D build,
+/// and how long the build itself took on its thread (ns).
+void android_model3_times(u64 wait_ns, u64 build_ns);
+[[nodiscard]] float android_model3_wait_ms();
+[[nodiscard]] float android_model3_build_ms();
 
 /// Tells the Java side whether Keisho's settings are open, so the on-screen
 /// controls step aside while they are. Call when it changes.

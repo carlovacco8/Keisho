@@ -1426,7 +1426,7 @@ index 0000000..0044131
 +
 +}  // namespace sm2::hw
 diff --git a/src/main.cpp b/src/main.cpp
-index b4e37dc..091b52a 100644
+index b4e37dc..e05b3da 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -46,6 +46,9 @@
@@ -1867,7 +1867,7 @@ index b4e37dc..091b52a 100644
 +                    const bool core_times = options.profile || options.config.show_fps;
 +                    machine_any->set_core_profiling(core_times);
 +                    const u64 emulation_start = SDL_GetTicksNS();
-+                    machine_any->run_frame();
+                     machine_any->run_frame();
 +                    osd::android_emulation_time(SDL_GetTicksNS() - emulation_start);
 +                    if (core_times) {
 +                        osd::android_core_times(machine_any->i960_stage_nanoseconds(),
@@ -1876,7 +1876,7 @@ index b4e37dc..091b52a 100644
 +                                                machine_any->sound_stage_nanoseconds());
 +                    }
 +#else
-                     machine_any->run_frame();
++                    machine_any->run_frame();
 +#endif
                  }
                  if (!rewinding) {
@@ -1916,7 +1916,7 @@ index b4e37dc..091b52a 100644
              }
              if (!begin_ok && backend->device_lost()) {
                  SM2_ERROR("the GPU driver reset the device; quitting. If it happens again, try "
-@@ -2930,6 +3222,10 @@ int main(int argc, char** argv)
+@@ -2930,12 +3222,25 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -1927,7 +1927,22 @@ index b4e37dc..091b52a 100644
              // Command recording starts here and ends after the present below. Not
              // timed when drawing in software, which records no GPU drawing.
              if (m3_async) {
-@@ -3002,6 +3298,10 @@ int main(int argc, char** argv)
+                 {
+                     auto scope = core::maybe_scope(stage_m3_wait, profile_sample);
++#if defined(__ANDROID__)
++                    const u64 m3_wait_start = SDL_GetTicksNS();
+                     backend->finish_model3();
++                    if (options.config.show_fps) {
++                        osd::android_model3_times(SDL_GetTicksNS() - m3_wait_start,
++                                                  static_cast<u64>(backend->model3_build_times().total * 1.0e6));
++                    }
++#else
++                    backend->finish_model3();
++#endif
+                 }
+                 sample_m3_build();
+             }
+@@ -3002,6 +3307,10 @@ int main(int argc, char** argv)
                  backend->composite_native_frame(video.background(), skip_3d);
              }
  
@@ -1938,7 +1953,7 @@ index b4e37dc..091b52a 100644
              // Read back the finished native frame before it is scaled.
              // Model 3 async shows the frame emulated by the pass before.
              const u32  shown_frame = frames_presented - std::min(frames_presented, m3_lag);
-@@ -3070,6 +3370,10 @@ int main(int argc, char** argv)
+@@ -3070,6 +3379,10 @@ int main(int argc, char** argv)
  
              // Then the one magnification, into the swapchain.
              backend->blit_to_swapchain();
@@ -1949,7 +1964,7 @@ index b4e37dc..091b52a 100644
              // Command recording ends here; the GUI overlay is left out.
              record_scope.reset();
  
-@@ -3110,6 +3414,15 @@ int main(int argc, char** argv)
+@@ -3110,6 +3423,15 @@ int main(int argc, char** argv)
                      g.timestamp = s.timestamp;
                      gui_slots.push_back(std::move(g));
                  }
@@ -1965,7 +1980,7 @@ index b4e37dc..091b52a 100644
                  gui.set_state_slots(true, std::move(gui_slots));
              } else {
                  gui.set_state_slots(machine_any != nullptr, {});
-@@ -3122,6 +3435,20 @@ int main(int argc, char** argv)
+@@ -3122,6 +3444,20 @@ int main(int argc, char** argv)
              const bool gui_active =
                  gui.draw(options.config, gpu_names, pacer.measured_hz(),
                          use_software_renderer ? "Software" : gpu_backend_name, &input);
@@ -1986,7 +2001,7 @@ index b4e37dc..091b52a 100644
              // An overlay Save/Load/Delete button is serviced like the hotkeys.
              if (std::optional<osd::Gui::StateRequest> req = gui.take_pending_state_request()) {
                  using A  = osd::Gui::StateRequest::Action;
-@@ -3139,8 +3466,13 @@ int main(int argc, char** argv)
+@@ -3139,8 +3475,13 @@ int main(int argc, char** argv)
              if (!settings_was_visible && gui.visible()) {
                  list_inputs_at_open = list_inputs();
              }
@@ -2001,7 +2016,7 @@ index b4e37dc..091b52a 100644
                  show_picker();
              }
              settings_was_visible = gui.visible();
-@@ -3148,11 +3480,19 @@ int main(int argc, char** argv)
+@@ -3148,11 +3489,19 @@ int main(int argc, char** argv)
              gui.end_frame();
              backend->draw_overlay(gui_active);
  
@@ -2021,7 +2036,7 @@ index b4e37dc..091b52a 100644
              if (!end_frame_ok) {
                  SM2_ERROR("frame submission failed");
                  exit_code = 1;
-@@ -3164,6 +3504,9 @@ int main(int argc, char** argv)
+@@ -3164,6 +3513,9 @@ int main(int argc, char** argv)
              // submitted: save NVRAM, wait for the GPU, drop the machine.
              if (return_to_picker_requested) {
                  return_to_picker_requested = false;
@@ -2031,7 +2046,7 @@ index b4e37dc..091b52a 100644
                  async_soft.forget_machine();
                  if (machine_any != nullptr) {
                      machine_any->save_nvram();
-@@ -3349,6 +3692,9 @@ int main(int argc, char** argv)
+@@ -3349,6 +3701,9 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -2041,7 +2056,7 @@ index b4e37dc..091b52a 100644
              // Last thing in the loop, so the wait absorbs the whole frame's cost.
              frames_written_off += pacer.wait();
  
-@@ -3368,6 +3714,10 @@ int main(int argc, char** argv)
+@@ -3368,6 +3723,10 @@ int main(int argc, char** argv)
              }
          }
  
@@ -2234,7 +2249,7 @@ index 720a708..65f34c8 100644
  
  }  // namespace sm2::osd
 diff --git a/src/osd/gui.cpp b/src/osd/gui.cpp
-index dd63b58..657bc9d 100644
+index dd63b58..ca8ca62 100644
 --- a/src/osd/gui.cpp
 +++ b/src/osd/gui.cpp
 @@ -21,6 +21,9 @@
@@ -2458,7 +2473,7 @@ index dd63b58..657bc9d 100644
  
      kit.begin_group(tr("Support development"));
      {
-@@ -3916,6 +4032,34 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3916,6 +4032,53 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      const ImVec2         margin{10.0F, 10.0F};
  
      // Sized to fit rather than fixed, so a longer renderer label never clips.
@@ -2472,10 +2487,29 @@ index dd63b58..657bc9d 100644
 +    const float sync_hz = android_display_sync_hz();
 +    const float target  = sync_hz > 0.0F ? sync_hz : 57.5245F;
 +    const int   jit     = android_ppc_jit_state();
-+    char text[256];
++    // A third line: where the drawing's time goes. VSYNC is the wait for the
++    // screen, DRAW the 3D and composite (on Model 3 including the wait for
++    // its 3D build, shown apart with the build's own time), then the scaling
++    // to the screen, the menus and the hand-over to the driver.
++    char draw_line[160];
++    if (jit != 0) {
++        std::snprintf(draw_line, sizeof(draw_line),
++                      "VSYNC %.1f  3D BUILD %.1f (WAIT %.1f)  DRAW %.1f  SCALE %.1f  UI %.1f  SWAP %.1f ms",
++                      static_cast<double>(android_present_wait_ms()), static_cast<double>(android_model3_build_ms()),
++                      static_cast<double>(android_model3_wait_ms()), static_cast<double>(android_mark_ms(1)),
++                      static_cast<double>(android_mark_ms(2)), static_cast<double>(android_mark_ms(3)),
++                      static_cast<double>(android_mark_ms(4)));
++    } else {
++        std::snprintf(draw_line, sizeof(draw_line),
++                      "VSYNC %.1f  UPLOAD %.1f  DRAW %.1f  SCALE %.1f  UI %.1f  SWAP %.1f ms",
++                      static_cast<double>(android_present_wait_ms()), static_cast<double>(android_mark_ms(0)),
++                      static_cast<double>(android_mark_ms(1)), static_cast<double>(android_mark_ms(2)),
++                      static_cast<double>(android_mark_ms(3)), static_cast<double>(android_mark_ms(4)));
++    }
++    char text[480];
 +    std::snprintf(text, sizeof(text),
 +                  "%.1f FPS  %d%%  EMU %.1f ms  FRAME %.1f ms  [%s]\n"
-+                  "CPU %.1f  COPRO %.1f  GEO %.1f  AUDIO %.1f ms  %s%s",
++                  "CPU %.1f  COPRO %.1f  GEO %.1f  AUDIO %.1f ms  %s%s\n%s",
 +                  static_cast<double>(measured_hz),
 +                  static_cast<int>(measured_hz / target * 100.0F + 0.5F),
 +                  static_cast<double>(android_emulation_ms()), static_cast<double>(android_frame_ms()),
@@ -2483,7 +2517,7 @@ index dd63b58..657bc9d 100644
 +                  static_cast<double>(android_stage_ms(0)), static_cast<double>(android_stage_ms(1)),
 +                  static_cast<double>(android_stage_ms(2)), static_cast<double>(android_stage_ms(3)),
 +                  sync_hz > 0.0F ? "VSYNC 60 Hz" : "CLOCK 57.5 Hz",
-+                  jit > 0 ? "  PPC JIT" : jit < 0 ? "  PPC INTERPRETER" : "");
++                  jit > 0 ? "  PPC JIT" : jit < 0 ? "  PPC INTERPRETER" : "", draw_line);
 +    const ImVec2 text_size = ImGui::CalcTextSize(text);
 +    const ImVec2 padding{8.0F, 4.0F};
 +    const ImVec2 window_size{text_size.x + padding.x * 2.0F, text_size.y + padding.y * 2.0F};
@@ -2493,7 +2527,7 @@ index dd63b58..657bc9d 100644
      char text[64];
      std::snprintf(text, sizeof(text), "%.1f FPS  [%s]", static_cast<double>(measured_hz),
                   renderer_label);
-@@ -3926,6 +4070,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3926,6 +4089,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      ImGui::SetNextWindowPos(
          ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - window_size.x - margin.x,
                 viewport->WorkPos.y + margin.y));
@@ -2501,7 +2535,7 @@ index dd63b58..657bc9d 100644
      ImGui::SetNextWindowSize(window_size);
      ImGui::SetNextWindowBgAlpha(0.55F);
  
-@@ -4201,6 +4346,90 @@ void Gui::draw_sinden_border(const Config& config)
+@@ -4201,6 +4365,90 @@ void Gui::draw_sinden_border(const Config& config)
      list->AddRectFilled(ImVec2(x1 - t, y0), ImVec2(x1, y1), colour);        // right
  }
  
@@ -2592,7 +2626,7 @@ index dd63b58..657bc9d 100644
  // ---------------------------------------------------------------------------
  // Directory picker (Paths tab "Browse..." buttons)
  // ---------------------------------------------------------------------------
-@@ -4211,12 +4440,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
+@@ -4211,12 +4459,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
  
      m_dir_picker_target = target;
  
@@ -2610,7 +2644,7 @@ index dd63b58..657bc9d 100644
  #else
          const char* home = std::getenv("HOME");
  #endif
-@@ -4274,11 +4508,37 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4274,11 +4527,37 @@ void Gui::draw_dir_picker_popup(Config& config)
          ImGui::OpenPopup(tr_id("Choose Directory"));
      }
  
@@ -2650,7 +2684,7 @@ index dd63b58..657bc9d 100644
  
      char buf[1024];
      std::snprintf(buf, sizeof buf, "%s", m_dir_picker_path.c_str());
-@@ -4317,8 +4577,13 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4317,8 +4596,13 @@ void Gui::draw_dir_picker_popup(Config& config)
  
      if (ImGui::BeginChild("##dirlist",
                            ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2), true)) {
@@ -2665,7 +2699,7 @@ index dd63b58..657bc9d 100644
                  m_dir_picker_path = (current / name).string();
                  refresh_dir_picker_entries();
              }
-@@ -4490,6 +4755,11 @@ namespace {
+@@ -4490,6 +4774,11 @@ namespace {
  
  void Gui::draw_picker(Config& config)
  {
@@ -2677,7 +2711,7 @@ index dd63b58..657bc9d 100644
      poll_scraper_and_load_metadata();
  
      // Show the pointer in case a previous state (light-gun mode) hid it.
-@@ -4820,7 +5090,12 @@ void Gui::draw_picker(Config& config)
+@@ -4820,7 +5109,12 @@ void Gui::draw_picker(Config& config)
          }
          if (entry.art_state == PickerEntry::Art::Unknown && m_picker_backend != nullptr && m_picker_scraper != nullptr) {
              const Scraper::Metadata meta = m_picker_scraper->load_metadata(entry.name, entry.title);
@@ -2903,6 +2937,34 @@ index db63222..0724755 100644
      // Record the aim (before the reload snap) for the crosshair overlay. Player 2's
      // shows only when a second gun or pad aims it.
      const bool p2_active = on_gun[1] || pad_for(1) != nullptr;
+diff --git a/src/render/model3/model3_frame.cpp b/src/render/model3/model3_frame.cpp
+index 08f23b8..c2a1ea2 100644
+--- a/src/render/model3/model3_frame.cpp
++++ b/src/render/model3/model3_frame.cpp
+@@ -24,6 +24,11 @@
+ #include <chrono>
+ #include <vector>
+ 
++#if defined(__ANDROID__)
++#include <sys/resource.h>
++#include <unistd.h>
++#endif
++
+ namespace sm2::render::model3 {
+ 
+ FrameBuilder::~FrameBuilder()
+@@ -91,6 +96,11 @@ void FrameBuilder::match_geometry(const SceneGeometry& geometry, bool encode_dep
+ 
+ void FrameBuilder::worker()
+ {
++#if defined(__ANDROID__)
++    // M2 NEXUS: the 3D build runs beside the emulation and the frame waits
++    // for it; as urgent as the emulation thread.
++    setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -10);
++#endif
+     std::unique_lock<std::mutex> lock(m_mutex);
+     for (;;) {
+         m_cv.wait(lock, [this] { return m_quit || !m_jobs.empty(); });
 diff --git a/src/rom/rom_loader.cpp b/src/rom/rom_loader.cpp
 index 0b791ce..605facb 100644
 --- a/src/rom/rom_loader.cpp

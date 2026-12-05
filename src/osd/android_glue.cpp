@@ -334,6 +334,20 @@ void android_mark(int slot)
 
 float android_mark_ms(int slot) { return slot >= 0 && slot < 5 ? g_mark_ms[slot] : 0.0f; }
 
+namespace {
+float g_m3_wait_ms  = 0.0f;
+float g_m3_build_ms = 0.0f;
+}  // namespace
+
+void android_model3_times(u64 wait_ns, u64 build_ns)
+{
+    smooth(g_m3_wait_ms, wait_ns);
+    smooth(g_m3_build_ms, build_ns);
+}
+
+float android_model3_wait_ms() { return g_m3_wait_ms; }
+float android_model3_build_ms() { return g_m3_build_ms; }
+
 float android_emulation_ms() { return g_emulation_ms; }
 float android_frame_ms() { return g_frame_ms; }
 
