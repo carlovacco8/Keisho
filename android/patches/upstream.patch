@@ -229,6 +229,37 @@ index 9870317..4c2cd0c 100644
          <file name="epr-16726.bin" offset="0x000000" crc="0xc179b8c7"/>
        </region>
        <region name="audiocpu" size="0x80000" stride="2" chunk="2" byte_swap="true">
+diff --git a/data/lang/it.po b/data/lang/it.po
+index a644901..6013c7a 100644
+--- a/data/lang/it.po
++++ b/data/lang/it.po
+@@ -15,6 +15,26 @@ msgstr ""
+ "X-Language-Name: Italiano\n"
+ "X-Language-Name-English: Italian\n"
+ 
++#: M2 NEXUS
++#, no-c-format
++msgid "On a 60 or 120 Hz screen the game runs at the screen's rate, about 4% faster than the arcade board, sound included, and every frame is shown once: smooth motion. If the device cannot keep up with a game, it goes back to the board's own 57.5 Hz by itself."
++msgstr "Su uno schermo a 60 o 120 Hz il gioco va alla frequenza dello schermo, circa il 4% più veloce della scheda arcade, audio compreso, e ogni fotogramma si vede una volta sola: movimento fluido. Se il dispositivo non regge un gioco, torna da solo ai 57,5 Hz della scheda."
++
++#: M2 NEXUS
++#, no-c-format
++msgid "Smooth 60 Hz"
++msgstr "60 Hz fluidi"
++
++#: M2 NEXUS
++#, no-c-format
++msgid "Run the game at the screen's refresh rate, with vsync."
++msgstr "Il gioco va alla frequenza dello schermo, con il vsync."
++
++#: M2 NEXUS
++#, no-c-format
++msgid "60 Hz sync off: this game is too heavy for the device"
++msgstr "60 Hz disattivati: questo gioco è troppo pesante per il dispositivo"
++
+ #: src/main.cpp
+ #, no-c-format
+ msgid "Quick"
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 86a9858..3274dea 100644
 --- a/src/CMakeLists.txt
@@ -276,6 +307,192 @@ index 86a9858..3274dea 100644
  else()
      install(TARGETS keisho RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
      install(FILES "${CMAKE_SOURCE_DIR}/data/games.xml"
+diff --git a/src/core/config.cpp b/src/core/config.cpp
+index 37bbbc9..7c288b5 100644
+--- a/src/core/config.cpp
++++ b/src/core/config.cpp
+@@ -523,6 +523,10 @@ bool load_config(const std::string& path, Config* out, std::vector<std::string>*
+             if (!parse_bool(value, &out->vsync)) {
+                 bad_value();
+             }
++        } else if (key == "display_sync") {
++            if (!parse_bool(value, &out->display_sync)) {
++                bad_value();
++            }
+         } else if (key == "throttle") {
+             if (!parse_bool(value, &out->throttle)) {
+                 bad_value();
+@@ -1088,6 +1092,7 @@ bool save_config(const std::string& path, const Config& config)
+         << "graphics_backend = " << config.graphics_backend << "\n"
+         << "gpu = " << config.gpu << "\n"
+         << "vsync = " << bool_text(config.vsync) << "\n"
++        << "display_sync = " << bool_text(config.display_sync) << "\n"
+         << "throttle = " << bool_text(config.throttle) << "\n"
+         << "fullscreen = " << bool_text(config.fullscreen) << "\n"
+         << "fullscreen_resolution = " << config.fullscreen_resolution << "\n"
+diff --git a/src/core/config.h b/src/core/config.h
+index 3a742fe..e4429c7 100644
+--- a/src/core/config.h
++++ b/src/core/config.h
+@@ -69,6 +69,12 @@ struct Config {
+     /// present quantises frame times to the refresh.
+     bool vsync = false;
+ 
++    /// M2 NEXUS (Android): with a 60 or 120 Hz display, run the game at the
++    /// display's rate with vsync (about 4% faster, sound included) so every
++    /// frame is shown once: smooth motion. Falls back to the machine's own
++    /// 57.5 Hz, paced by the clock, when the device cannot keep up.
++    bool display_sync = true;
++
+     /// Hold the machine to its own 57.5245 Hz; off runs as fast as the host can.
+     bool throttle = true;
+ 
+diff --git a/src/cpu/ppc/ppc_jit_arm64.cpp b/src/cpu/ppc/ppc_jit_arm64.cpp
+index cab5dc1..7b485cf 100644
+--- a/src/cpu/ppc/ppc_jit_arm64.cpp
++++ b/src/cpu/ppc/ppc_jit_arm64.cpp
+@@ -30,6 +30,11 @@
+ 
+ #include "cpu/ppc/ppc_jit_arm64.h"
+ 
++namespace sm2::cpu::ppc {
++/// 0: not tried, 1: running, -1: no executable memory (interpreter).
++int g_jit_arm64_state = 0;
++}  // namespace sm2::cpu::ppc
++
+ #if defined(__aarch64__) || defined(_M_ARM64)
+ 
+ #include "core/log.h"
+@@ -1711,8 +1716,10 @@ std::unique_ptr<BlockBackend> create_jit_arm64()
+     auto jit = std::make_unique<JitArm64>();
+     if (!jit->init()) {
+         SM2_WARN("ppc jit: no executable memory; using the interpreter");
++        g_jit_arm64_state = -1;
+         return nullptr;
+     }
++    g_jit_arm64_state = 1;
+     return jit;
+ }
+ 
+@@ -1730,3 +1737,8 @@ std::unique_ptr<BlockBackend> create_jit_arm64()
+ }  // namespace sm2::cpu::ppc
+ 
+ #endif
++
++// M2 NEXUS: whether the ARM64 recompiler started, for the performance overlay.
++namespace sm2::cpu::ppc {
++int jit_arm64_state() { return g_jit_arm64_state; }
++}  // namespace sm2::cpu::ppc
+diff --git a/src/cpu/ppc/ppc_jit_arm64.h b/src/cpu/ppc/ppc_jit_arm64.h
+index 5476d3f..496fa11 100644
+--- a/src/cpu/ppc/ppc_jit_arm64.h
++++ b/src/cpu/ppc/ppc_jit_arm64.h
+@@ -25,4 +25,8 @@ namespace sm2::cpu::ppc {
+ /// IR -> arm64 backend; nullptr on other hosts or without executable memory.
+ [[nodiscard]] std::unique_ptr<BlockBackend> create_jit_arm64();
+ 
++/// M2 NEXUS: 0 not tried yet, 1 the ARM64 recompiler is running, -1 it could
++/// not start (no executable memory) and the interpreter runs instead.
++[[nodiscard]] int jit_arm64_state();
++
+ }  // namespace sm2::cpu::ppc
+diff --git a/src/hw/model2.cpp b/src/hw/model2.cpp
+index 001332a..c0b5720 100644
+--- a/src/hw/model2.cpp
++++ b/src/hw/model2.cpp
+@@ -26,6 +26,7 @@
+ #include "core/archive.h"
+ #include "core/log.h"
+ #include "hw/save_state_io.h"
++#include "hw/sound_worker.h"
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -220,8 +221,28 @@ bool Model2::init(const rom::GameSpec& game, rom::RomSet roms)
+     m_sound.attach(m_roms.region("audiocpu"), m_roms.region("samples"));
+     m_sound.configure_balance(m_game.name);
+     m_sound.configure_madrs_mirror(m_game.name);
+-    m_uart.set_tx_handler([this](u8 value) { m_sound.midi_in(value); });
+-    m_sound.set_midi_out_handler([this](u8 value) { m_uart.write_rxd(value); });
++    // M2 NEXUS: the sound board on another core, where there is one to spare
++    // (see hw/sound_worker.h). Inline otherwise.
++    m_sound_worker.reset();
++    if (LineSoundWorker::wanted()) {
++        m_sound_worker = std::make_unique<LineSoundWorker>(
++            [this](u32 host_cycles) { m_sound.run(host_cycles); },
++            [this](u8 value) { m_sound.midi_in(value); });
++    }
++    m_uart.set_tx_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->tx(value);
++        } else {
++            m_sound.midi_in(value);
++        }
++    });
++    m_sound.set_midi_out_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->rx(value);  // on the worker; delivered at the next hand-over
++        } else {
++            m_uart.write_rxd(value);
++        }
++    });
+     m_uart.set_ready_handler([this] { sound_ready_w(); });
+ 
+     // Host side of the FIFO flow control. A read of an empty output FIFO
+@@ -420,7 +441,11 @@ void Model2::run_frame()
+         const u32 line_cycles = static_cast<u32>(m_cycles - line_start);
+         {
+             CoreScope scope(m_core_profile, m_core_profile.sound_ns);
+-            m_sound.run(line_cycles);
++            if (m_sound_worker) {
++                m_sound_worker->line_done(line_cycles, [this](u8 value) { m_uart.write_rxd(value); });
++            } else {
++                m_sound.run(line_cycles);
++            }
+         }
+ 
+         // TxRDY and RxRDY are levels the interrupt latch samples (MAME does so
+@@ -434,6 +459,11 @@ void Model2::run_frame()
+         }
+     }
+ 
++    if (m_sound_worker) {
++        // The frame's last lines: wait, so nothing runs past the frame.
++        CoreScope scope(m_core_profile, m_core_profile.sound_ns);
++        m_sound_worker->flush([this](u8 value) { m_uart.write_rxd(value); });
++    }
+     m_frame_start += kCyclesPerFrame;
+     ++m_frames;
+     m_in_frame = false;
+diff --git a/src/hw/model2.h b/src/hw/model2.h
+index c607fc5..aef7b94 100644
+--- a/src/hw/model2.h
++++ b/src/hw/model2.h
+@@ -28,6 +28,7 @@
+ #include "hw/m2comm.h"
+ #include "hw/model2_machine_base.h"
+ #include "hw/model2_sound.h"
++#include "hw/sound_worker.h"
+ #include "hw/model2_video.h"
+ #include "hw/sega_315_5838_comp.h"
+ #include "hw/sega_315_5881_crypt.h"
+@@ -35,6 +36,7 @@
+ #include "rom/rom_set.h"
+ 
+ #include <array>
++#include <memory>
+ #include <map>
+ #include <span>
+ #include <string>
+@@ -375,6 +377,8 @@ private:
+ 
+     /// The uPD71051 that carries sound commands to the sound board.
+     I8251           m_uart;
++    /// M2 NEXUS: the sound board on its own core (Android); null when inline.
++    std::unique_ptr<LineSoundWorker> m_sound_worker;
+ 
+     /// The DOA boot-check protection chip. Always constructed, but only mapped
+     /// when `m_game.protection` asks for it.
 diff --git a/src/hw/model2_original.cpp b/src/hw/model2_original.cpp
 index db7fdd2..1490f12 100644
 --- a/src/hw/model2_original.cpp
@@ -518,11 +735,711 @@ index a45e5c8..09a1c7d 100644
      // -- memory ------------------------------------------------------------
  
      rom::RomSet   m_roms;
+diff --git a/src/hw/model2b.cpp b/src/hw/model2b.cpp
+index b2aedf8..e55210d 100644
+--- a/src/hw/model2b.cpp
++++ b/src/hw/model2b.cpp
+@@ -29,6 +29,7 @@
+ #include "core/archive.h"
+ #include "core/log.h"
+ #include "hw/save_state_io.h"
++#include "hw/sound_worker.h"
+ 
+ #include <algorithm>
+ #include <bit>
+@@ -466,8 +467,28 @@ bool Model2B::init(const rom::GameSpec& game, rom::RomSet roms)
+     m_sound.attach(m_roms.region("audiocpu"), m_roms.region("samples"));
+     m_sound.configure_balance(m_game.name);
+     m_sound.configure_madrs_mirror(m_game.name);
+-    m_uart.set_tx_handler([this](u8 value) { m_sound.midi_in(value); });
+-    m_sound.set_midi_out_handler([this](u8 value) { m_uart.write_rxd(value); });
++    // M2 NEXUS: the sound board on another core, where there is one to spare
++    // (see hw/sound_worker.h). Inline otherwise.
++    m_sound_worker.reset();
++    if (LineSoundWorker::wanted()) {
++        m_sound_worker = std::make_unique<LineSoundWorker>(
++            [this](u32 host_cycles) { m_sound.run(host_cycles); },
++            [this](u8 value) { m_sound.midi_in(value); });
++    }
++    m_uart.set_tx_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->tx(value);
++        } else {
++            m_sound.midi_in(value);
++        }
++    });
++    m_sound.set_midi_out_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->rx(value);  // on the worker; delivered at the next hand-over
++        } else {
++            m_uart.write_rxd(value);
++        }
++    });
+     m_uart.set_ready_handler([this] { sound_ready_w(); });
+ 
+     // Host-side FIFO flow control: halt/release the i960 on FIFO events.
+@@ -635,7 +656,11 @@ void Model2B::run_frame()
+         const u32 line_cycles = static_cast<u32>(m_cycles - line_start);
+         {
+             CoreScope scope(m_core_profile, m_core_profile.sound_ns);
+-            m_sound.run(line_cycles);
++            if (m_sound_worker) {
++                m_sound_worker->line_done(line_cycles, [this](u8 value) { m_uart.write_rxd(value); });
++            } else {
++                m_sound.run(line_cycles);
++            }
+         }
+         sound_ready_w();
+ 
+@@ -644,6 +669,11 @@ void Model2B::run_frame()
+         }
+     }
+ 
++    if (m_sound_worker) {
++        // The frame's last lines: wait, so nothing runs past the frame.
++        CoreScope scope(m_core_profile, m_core_profile.sound_ns);
++        m_sound_worker->flush([this](u8 value) { m_uart.write_rxd(value); });
++    }
+     m_frame_start += kCyclesPerFrame;
+     ++m_frames;
+     m_in_frame = false;
+diff --git a/src/hw/model2b.h b/src/hw/model2b.h
+index 9daeba6..2a9eb9b 100644
+--- a/src/hw/model2b.h
++++ b/src/hw/model2b.h
+@@ -30,6 +30,7 @@
+ #include "hw/m2comm.h"
+ #include "hw/model2_machine_base.h"
+ #include "hw/model2_sound.h"
++#include "hw/sound_worker.h"
+ #include "hw/model2_video.h"
+ #include "hw/sega_315_5838_comp.h"
+ #include "hw/sega_315_5881_crypt.h"
+@@ -37,6 +38,7 @@
+ #include "rom/rom_set.h"
+ 
+ #include <array>
++#include <memory>
+ #include <map>
+ #include <span>
+ #include <string>
+@@ -402,6 +404,8 @@ private:
+     M2Comm          m_comm;
+     Model2Sound     m_sound;
+     I8251           m_uart;
++    /// M2 NEXUS: the sound board on its own core (Android); null when inline.
++    std::unique_ptr<LineSoundWorker> m_sound_worker;
+     Sega3155881Crypt m_crypt;
+     Sega3155838Comp  m_doa_comp;
+ 
+diff --git a/src/hw/model2c.cpp b/src/hw/model2c.cpp
+index 1d24f23..3024505 100644
+--- a/src/hw/model2c.cpp
++++ b/src/hw/model2c.cpp
+@@ -29,6 +29,7 @@
+ #include "core/archive.h"
+ #include "core/log.h"
+ #include "hw/save_state_io.h"
++#include "hw/sound_worker.h"
+ 
+ #include <algorithm>
+ #include <bit>
+@@ -390,8 +391,28 @@ bool Model2C::init(const rom::GameSpec& game, rom::RomSet roms)
+     m_sound.attach_dsb2(m_roms.region("dsb2:mpegcpu"), m_roms.region("dsb2:mpeg"));
+     m_sound.configure_balance(m_game.name);
+     m_sound.configure_madrs_mirror(m_game.name);
+-    m_uart.set_tx_handler([this](u8 value) { m_sound.midi_in(value); });
+-    m_sound.set_midi_out_handler([this](u8 value) { m_uart.write_rxd(value); });
++    // M2 NEXUS: the sound board on another core, where there is one to spare
++    // (see hw/sound_worker.h). Inline otherwise.
++    m_sound_worker.reset();
++    if (LineSoundWorker::wanted()) {
++        m_sound_worker = std::make_unique<LineSoundWorker>(
++            [this](u32 host_cycles) { m_sound.run(host_cycles); },
++            [this](u8 value) { m_sound.midi_in(value); });
++    }
++    m_uart.set_tx_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->tx(value);
++        } else {
++            m_sound.midi_in(value);
++        }
++    });
++    m_sound.set_midi_out_handler([this](u8 value) {
++        if (m_sound_worker) {
++            m_sound_worker->rx(value);  // on the worker; delivered at the next hand-over
++        } else {
++            m_uart.write_rxd(value);
++        }
++    });
+     m_uart.set_ready_handler([this] { sound_ready_w(); });
+ 
+     // Host-side FIFO flow control: reading an empty output FIFO retries then
+@@ -552,7 +573,11 @@ void Model2C::run_frame()
+         const u32 line_cycles = static_cast<u32>(m_cycles - line_start);
+         {
+             CoreScope scope(m_core_profile, m_core_profile.sound_ns);
+-            m_sound.run(line_cycles);
++            if (m_sound_worker) {
++                m_sound_worker->line_done(line_cycles, [this](u8 value) { m_uart.write_rxd(value); });
++            } else {
++                m_sound.run(line_cycles);
++            }
+         }
+         sound_ready_w();
+ 
+@@ -561,6 +586,11 @@ void Model2C::run_frame()
+         }
+     }
+ 
++    if (m_sound_worker) {
++        // The frame's last lines: wait, so nothing runs past the frame.
++        CoreScope scope(m_core_profile, m_core_profile.sound_ns);
++        m_sound_worker->flush([this](u8 value) { m_uart.write_rxd(value); });
++    }
+     m_frame_start += kCyclesPerFrame;
+     ++m_frames;
+ 
+diff --git a/src/hw/model2c.h b/src/hw/model2c.h
+index ab5c637..7ed6331 100644
+--- a/src/hw/model2c.h
++++ b/src/hw/model2c.h
+@@ -30,12 +30,14 @@
+ #include "hw/m2comm.h"
+ #include "hw/model2_machine_base.h"
+ #include "hw/model2_sound.h"
++#include "hw/sound_worker.h"
+ #include "hw/model2_video.h"
+ #include "hw/sega_315_5881_crypt.h"
+ #include "rom/game.h"
+ #include "rom/rom_set.h"
+ 
+ #include <array>
++#include <memory>
+ #include <map>
+ #include <span>
+ #include <string>
+@@ -405,6 +407,8 @@ private:
+     M2Comm          m_comm;
+     Model2Sound     m_sound;
+     I8251           m_uart;
++    /// M2 NEXUS: the sound board on its own core (Android); null when inline.
++    std::unique_ptr<LineSoundWorker> m_sound_worker;
+     Sega3155881Crypt m_crypt;
+ 
+     // -- memory ------------------------------------------------------------
+diff --git a/src/hw/model3/async_sound_port.h b/src/hw/model3/async_sound_port.h
+new file mode 100644
+index 0000000..16da2f0
+--- /dev/null
++++ b/src/hw/model3/async_sound_port.h
+@@ -0,0 +1,271 @@
++// M2 NEXUS (Android port of Keisho): the Model 3 sound board on its own core.
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of a modified version of Keisho, the Sega Model 1, 2 & 3
++// arcade emulator by Daniel Martin (dmanlfc). See LICENSE and NOTICE.
++//
++// The PowerPC talks to the sound board through MIDI bytes and a control
++// register only, and reads back constants; the board runs in whole time
++// slices (once a frame by default). So a slice can run on another core while
++// the PowerPC goes on with the next frame: the bytes it writes meanwhile are
++// queued and handed over, in order, before the next slice runs, exactly as
++// they would reach the board's FIFO before that slice inline. The samples a
++// slice makes are handed back at the next hand-over, about one frame later,
++// which the audio queue absorbs.
++//
++// Everything that looks at the board as a whole (reset, save states, the
++// music level) first waits for the slice in flight.
++
++#pragma once
++
++#include "core/archive.h"
++#include "core/types.h"
++#include "hw/model3/ports.h"
++#include "hw/sound_board.h"
++
++#include <condition_variable>
++#include <memory>
++#include <mutex>
++#include <span>
++#include <thread>
++#include <utility>
++#include <vector>
++
++#if defined(__ANDROID__)
++#include <sys/resource.h>
++#include <unistd.h>
++#endif
++
++namespace sm2::hw::model3 {
++
++class AsyncSoundPort final : public SoundPort, public SoundBoard {
++public:
++    /// Whether to wrap the board: Android, with a core to spare.
++    [[nodiscard]] static bool wanted()
++    {
++#if defined(__ANDROID__)
++        return std::thread::hardware_concurrency() >= 2;
++#else
++        return false;
++#endif
++    }
++
++    explicit AsyncSoundPort(std::unique_ptr<SoundPort> inner) : m_inner(std::move(inner))
++    {
++        m_board = m_inner->sound_board();
++        if (m_board != nullptr) {
++            m_present      = m_board->present();
++            m_sample_rate  = m_board->sample_rate();
++            m_quad_capable = m_board->quad_capable();
++        }
++        m_thread = std::thread([this] { loop(); });
++    }
++
++    ~AsyncSoundPort() override
++    {
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_quit = true;
++        }
++        m_cv.notify_all();
++        if (m_thread.joinable()) {
++            m_thread.join();
++        }
++    }
++
++    AsyncSoundPort(const AsyncSoundPort&)            = delete;
++    AsyncSoundPort& operator=(const AsyncSoundPort&) = delete;
++
++    // -- SoundPort (the PowerPC's side) ---------------------------------------
++
++    void attach(u32 ppc_hz) override
++    {
++        settle();
++        m_inner->attach(ppc_hz);
++    }
++
++    void reset() override
++    {
++        settle();
++        m_building.clear();
++        m_inner->reset();
++        drop_samples();
++    }
++
++    void write_midi(u8 data) override { m_building.ops.push_back({Op::Midi, data}); }
++    void write_control(u8 data) override { m_building.ops.push_back({Op::Control, data}); }
++    [[nodiscard]] u8 midi_read(u32 offset) override { return m_inner->midi_read(offset); }
++
++    void run(u64 ppc_cycles) override
++    {
++        m_building.cycles += ppc_cycles;
++        hand_over();
++    }
++
++    [[nodiscard]] u32 timeslices_per_frame() const override { return m_inner->timeslices_per_frame(); }
++
++    void serialize(Archive& ar) override
++    {
++        settle();
++        m_inner->serialize(ar);
++    }
++
++    [[nodiscard]] SoundBoard* sound_board() override { return m_board != nullptr ? this : nullptr; }
++
++    void set_music_volume(u32 percent) override
++    {
++        wait_idle();
++        m_inner->set_music_volume(percent);
++    }
++
++    // -- SoundBoard (the audio output's side) ---------------------------------
++
++    [[nodiscard]] std::span<const s16> pending_samples() const override { return m_samples; }
++    [[nodiscard]] std::span<const s16> pending_quad_samples() const override { return m_quad; }
++    void clear_pending_samples() override
++    {
++        m_samples.clear();
++        m_quad.clear();
++    }
++    [[nodiscard]] u32  sample_rate() const override { return m_sample_rate; }
++    [[nodiscard]] bool present() const override { return m_present; }
++    [[nodiscard]] u32  active_voices() const override { return m_voices; }
++    [[nodiscard]] bool quad_capable() const override { return m_quad_capable; }
++    void keep_quad(bool enabled) override
++    {
++        wait_idle();
++        if (m_board != nullptr) {
++            m_board->keep_quad(enabled);
++        }
++        m_keep_quad = enabled;
++        if (!enabled) {
++            m_quad.clear();
++        }
++    }
++
++private:
++    enum class Op : u8 { Midi, Control };
++    struct Batch {
++        std::vector<std::pair<Op, u8>> ops;
++        u64                            cycles = 0;
++        void clear()
++        {
++            ops.clear();
++            cycles = 0;
++        }
++    };
++
++    /// Wait for the slice in flight and take what it made (PowerPC's thread).
++    void wait_idle()
++    {
++        std::unique_lock<std::mutex> lock(m_mutex);
++        m_done_cv.wait(lock, [this] { return !m_busy; });
++        m_samples.insert(m_samples.end(), m_out_samples.begin(), m_out_samples.end());
++        m_quad.insert(m_quad.end(), m_out_quad.begin(), m_out_quad.end());
++        m_out_samples.clear();
++        m_out_quad.clear();
++        m_voices = m_out_voices;
++    }
++
++    /// Run whatever is queued and wait for it: the board at rest, up to date.
++    void settle()
++    {
++        if (!m_building.ops.empty() || m_building.cycles != 0) {
++            hand_over();
++        }
++        wait_idle();
++    }
++
++    void hand_over()
++    {
++        wait_idle();
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            std::swap(m_active, m_building);
++            m_busy = true;
++        }
++        m_building.clear();
++        m_cv.notify_one();
++    }
++
++    void drop_samples()
++    {
++        m_samples.clear();
++        m_quad.clear();
++        if (m_board != nullptr) {
++            m_board->clear_pending_samples();
++        }
++    }
++
++    void loop()
++    {
++#if defined(__ANDROID__)
++        setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -10);
++#endif
++        std::unique_lock<std::mutex> lock(m_mutex);
++        for (;;) {
++            m_cv.wait(lock, [this] { return m_busy || m_quit; });
++            if (m_quit) {
++                return;
++            }
++            lock.unlock();
++            for (const auto& [op, value] : m_active.ops) {
++                if (op == Op::Midi) {
++                    m_inner->write_midi(value);
++                } else {
++                    m_inner->write_control(value);
++                }
++            }
++            if (m_active.cycles != 0) {
++                m_inner->run(m_active.cycles);
++            }
++            std::vector<s16> made;
++            std::vector<s16> made_quad;
++            u32              voices = 0;
++            if (m_board != nullptr) {
++                const std::span<const s16> s = m_board->pending_samples();
++                made.assign(s.begin(), s.end());
++                if (m_keep_quad) {
++                    const std::span<const s16> q = m_board->pending_quad_samples();
++                    made_quad.assign(q.begin(), q.end());
++                }
++                voices = m_board->active_voices();
++                m_board->clear_pending_samples();
++            }
++            lock.lock();
++            m_out_samples.insert(m_out_samples.end(), made.begin(), made.end());
++            m_out_quad.insert(m_out_quad.end(), made_quad.begin(), made_quad.end());
++            m_out_voices = voices;
++            m_busy       = false;
++            m_done_cv.notify_one();
++        }
++    }
++
++    std::unique_ptr<SoundPort> m_inner;
++    SoundBoard*                m_board        = nullptr;
++    bool                       m_present      = false;
++    u32                        m_sample_rate  = 44100;
++    bool                       m_quad_capable = false;
++    bool                       m_keep_quad    = false;  ///< Only changed while idle.
++
++    std::thread             m_thread;
++    std::mutex              m_mutex;
++    std::condition_variable m_cv;
++    std::condition_variable m_done_cv;
++    bool                    m_busy = false;
++    bool                    m_quit = false;
++    Batch                   m_active;
++    Batch                   m_building;
++
++    // Filled by the worker under the lock, taken by wait_idle().
++    std::vector<s16> m_out_samples;
++    std::vector<s16> m_out_quad;
++    u32              m_out_voices = 0;
++
++    // The PowerPC thread's own: what the audio output drains.
++    std::vector<s16> m_samples;
++    std::vector<s16> m_quad;
++    u32              m_voices = 0;
++};
++
++}  // namespace sm2::hw::model3
+diff --git a/src/hw/model3/model3.cpp b/src/hw/model3/model3.cpp
+index ee704eb..a91b6ca 100644
+--- a/src/hw/model3/model3.cpp
++++ b/src/hw/model3/model3.cpp
+@@ -66,6 +66,7 @@
+ #include "hw/model3/model3.h"
+ 
+ #include "core/archive.h"
++#include "hw/model3/async_sound_port.h"
+ #include "hw/model3/byteswap.h"
+ #include "core/log.h"
+ #include "hw/save_state_io.h"
+@@ -245,6 +246,12 @@ bool Model3::init(const rom::GameSpec& game, rom::RomSet roms)
+ #endif
+ #if SM2_MODEL3_HAVE_SOUND
+     if (!m_sound) m_sound = create_sound_port(game, m_roms);
++    // M2 NEXUS: the sound board on another core, a slice behind the PowerPC
++    // (see hw/model3/async_sound_port.h).
++    if (m_sound && AsyncSoundPort::wanted() && dynamic_cast<AsyncSoundPort*>(m_sound.get()) == nullptr) {
++        m_sound = std::make_unique<AsyncSoundPort>(std::move(m_sound));
++        SM2_INFO("model3: sound board on its own thread");
++    }
+ #endif
+     if (!m_drive) m_drive = create_drive_board(m_game, m_roms, m_inputs, m_board_outputs);
+     if (!m_net) attach_net_board(create_net_board(game, m_net_ram));
+diff --git a/src/hw/sound_worker.h b/src/hw/sound_worker.h
+new file mode 100644
+index 0000000..0044131
+--- /dev/null
++++ b/src/hw/sound_worker.h
+@@ -0,0 +1,189 @@
++// M2 NEXUS (Android port of Keisho): sound boards on their own core.
++// SPDX-License-Identifier: GPL-3.0-or-later
++//
++// This file is part of a modified version of Keisho, the Sega Model 1, 2 & 3
++// arcade emulator by Daniel Martin (dmanlfc). See LICENSE and NOTICE.
++//
++// A sound board that shares only a serial line with the CPU board can run on
++// another core a few scanlines behind it. The CPU board records, per scanline,
++// how many host cycles it ran and the bytes it sent; every kBatchLines lines it
++// hands the batch over and carries on while the worker runs the board through
++// it line by line, giving each byte at the line it was sent. The bytes the
++// board sends back reach the CPU board at the next hand-over, a few scanlines
++// late (less than one byte's time on the serial line itself). flush() waits
++// for the last batch, so the samples, a save state or a reset always see the
++// board at rest.
++//
++// The same scheme as the Model 1 audio board's worker in model2_original.cpp,
++// made generic for the SCSP boards of Model 2A, 2B and 2C.
++
++#pragma once
++
++#include "core/types.h"
++
++#include <condition_variable>
++#include <functional>
++#include <mutex>
++#include <thread>
++#include <utility>
++#include <vector>
++
++#if defined(__ANDROID__)
++#include <sys/resource.h>
++#include <unistd.h>
++#endif
++
++namespace sm2::hw {
++
++class LineSoundWorker {
++public:
++    static constexpr u32 kBatchLines = 8;
++
++    using RunFn  = std::function<void(u32 host_cycles)>;
++    using ByteFn = std::function<void(u8 value)>;
++
++    /// Whether a worker is worth having here: Android, with a core to spare.
++    [[nodiscard]] static bool wanted()
++    {
++#if defined(__ANDROID__)
++        return std::thread::hardware_concurrency() >= 2;
++#else
++        return false;
++#endif
++    }
++
++    /// `run` advances the board, `tx_in` gives it a byte from the CPU board.
++    /// Both are called on the worker thread only.
++    LineSoundWorker(RunFn run, ByteFn tx_in) : m_run(std::move(run)), m_tx_in(std::move(tx_in))
++    {
++        m_thread = std::thread([this] { loop(); });
++    }
++
++    ~LineSoundWorker()
++    {
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            m_quit = true;
++        }
++        m_cv.notify_all();
++        if (m_thread.joinable()) {
++            m_thread.join();
++        }
++    }
++
++    LineSoundWorker(const LineSoundWorker&)            = delete;
++    LineSoundWorker& operator=(const LineSoundWorker&) = delete;
++
++    /// CPU board side: a byte for the sound board, at the current scanline.
++    void tx(u8 value) { m_building.tx.emplace_back(static_cast<u32>(m_building.line_cycles.size()), value); }
++
++    /// Worker side: a byte the sound board sends back.
++    void rx(u8 value) { m_rx_out.push_back(value); }
++
++    /// CPU board side: one scanline ran for `host_cycles`. Every kBatchLines
++    /// lines the batch is handed over; `deliver(u8)` gets the bytes the board
++    /// sent back during the previous batch.
++    template <typename Deliver>
++    void line_done(u32 host_cycles, Deliver&& deliver)
++    {
++        m_building.line_cycles.push_back(host_cycles);
++        if (m_building.line_cycles.size() < kBatchLines) {
++            return;
++        }
++        hand_over(deliver);
++    }
++
++    /// CPU board side: hand over what is left and wait for the board to rest.
++    template <typename Deliver>
++    void flush(Deliver&& deliver)
++    {
++        if (!m_building.line_cycles.empty() || !m_building.tx.empty()) {
++            hand_over(deliver);
++        }
++        for (const u8 value : wait_idle()) {
++            deliver(value);
++        }
++    }
++
++private:
++    struct Batch {
++        std::vector<u32>                line_cycles;  ///< Host cycles per scanline.
++        std::vector<std::pair<u32, u8>> tx;           ///< (line in batch, byte).
++        void clear()
++        {
++            line_cycles.clear();
++            tx.clear();
++        }
++    };
++
++    template <typename Deliver>
++    void hand_over(Deliver& deliver)
++    {
++        for (const u8 value : wait_idle()) {
++            deliver(value);
++        }
++        {
++            std::lock_guard<std::mutex> lock(m_mutex);
++            std::swap(m_active, m_building);
++            m_busy = true;
++        }
++        m_building.clear();
++        m_cv.notify_one();
++    }
++
++    /// Wait for the batch in flight; returns the bytes it sent back (valid
++    /// until the next call).
++    std::vector<u8>& wait_idle()
++    {
++        std::unique_lock<std::mutex> lock(m_mutex);
++        m_done_cv.wait(lock, [this] { return !m_busy; });
++        m_rx_taken.swap(m_rx_out);
++        m_rx_out.clear();
++        return m_rx_taken;
++    }
++
++    void loop()
++    {
++#if defined(__ANDROID__)
++        // Like the emulation thread: ahead of everything but audio output.
++        setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -10);
++#endif
++        std::unique_lock<std::mutex> lock(m_mutex);
++        for (;;) {
++            m_cv.wait(lock, [this] { return m_busy || m_quit; });
++            if (m_quit) {
++                return;
++            }
++            lock.unlock();
++            usize next = 0;
++            for (u32 line = 0; line < m_active.line_cycles.size(); ++line) {
++                while (next < m_active.tx.size() && m_active.tx[next].first == line) {
++                    m_tx_in(m_active.tx[next].second);
++                    ++next;
++                }
++                m_run(m_active.line_cycles[line]);
++            }
++            for (; next < m_active.tx.size(); ++next) {
++                m_tx_in(m_active.tx[next].second);
++            }
++            lock.lock();
++            m_busy = false;
++            m_done_cv.notify_one();
++        }
++    }
++
++    RunFn                   m_run;
++    ByteFn                  m_tx_in;
++    std::thread             m_thread;
++    std::mutex              m_mutex;
++    std::condition_variable m_cv;
++    std::condition_variable m_done_cv;
++    bool                    m_busy = false;
++    bool                    m_quit = false;
++    Batch                   m_active;
++    Batch                   m_building;
++    std::vector<u8>         m_rx_out;
++    std::vector<u8>         m_rx_taken;
++};
++
++}  // namespace sm2::hw
 diff --git a/src/main.cpp b/src/main.cpp
-index b4e37dc..82f585c 100644
+index b4e37dc..d3624bf 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -61,6 +61,16 @@
+@@ -46,6 +46,9 @@
+ #include "osd/frame_pacer.h"
+ #include "osd/gui.h"
+ #include "osd/i18n.h"
++#if defined(__ANDROID__)
++#include "cpu/ppc/ppc_jit_arm64.h"
++#endif
+ #include "osd/input.h"
+ #include "osd/scraper.h"
+ #include "osd/window.h"
+@@ -61,6 +64,16 @@
  #include <memory>
  
  #include <SDL3/SDL.h>
@@ -539,7 +1456,7 @@ index b4e37dc..82f585c 100644
  
  #include <imgui_impl_sdl3.h>
  
-@@ -754,7 +764,7 @@ struct LoadedMachine {
+@@ -754,7 +767,7 @@ struct LoadedMachine {
  /// merged romset keeps every revision in the parent's archive.
  [[nodiscard]] std::optional<std::filesystem::path> find_set_archive(
      const sm2::rom::GameDatabase& database, const sm2::Config& config,
@@ -548,7 +1465,7 @@ index b4e37dc..82f585c 100644
  {
      const std::filesystem::path dir(rom_dir_for(database, config, name));
      if (dir.empty()) {
-@@ -774,6 +784,9 @@ struct LoadedMachine {
+@@ -774,6 +787,9 @@ struct LoadedMachine {
      if (std::optional<std::filesystem::path> own = archive_named(name)) {
          return own;
      }
@@ -558,7 +1475,7 @@ index b4e37dc..82f585c 100644
      const sm2::rom::GameSpec* game = database.find(name);
      if (game == nullptr || game->parent.empty()) {
          return std::nullopt;
-@@ -802,6 +815,17 @@ struct LoadedMachine {
+@@ -802,6 +818,17 @@ struct LoadedMachine {
      if (!result.has_value()) {
          return std::nullopt;
      }
@@ -576,7 +1493,7 @@ index b4e37dc..82f585c 100644
  
      LoadedMachine out;
      out.game          = result->game;
-@@ -926,6 +950,10 @@ int main(int argc, char** argv)
+@@ -926,6 +953,10 @@ int main(int argc, char** argv)
  {
      using namespace sm2;
  
@@ -587,7 +1504,7 @@ index b4e37dc..82f585c 100644
  #if defined(_WIN32)
      attach_windows_console();
  #endif
-@@ -1368,10 +1396,18 @@ int main(int argc, char** argv)
+@@ -1368,10 +1399,18 @@ int main(int argc, char** argv)
              return 1;
          }
          if (!machine_any->load_state(options.load_state)) {
@@ -607,7 +1524,7 @@ index b4e37dc..82f585c 100644
      }
  
      // -- headless boot test ------------------------------------------------
-@@ -2014,16 +2050,68 @@ int main(int argc, char** argv)
+@@ -2014,16 +2053,68 @@ int main(int argc, char** argv)
  
          // Build the picker's entry list from the launchable sets and turn it on.
          // Used at startup and when Esc unloads a game to return here.
@@ -638,16 +1555,16 @@ index b4e37dc..82f585c 100644
 +            };
 +            for (const rom::GameSpec& listed : database.games()) {
 +#if defined(__ANDROID__)
-+                // Model 2 only on Android.
-+                if (listed.board == rom::Board::Model1 || listed.board == rom::Board::Model3) {
-                     continue;
-                 }
++                // Model 2 and Model 3 on Android (Model 1 runs better in MAME).
++                if (listed.board == rom::Board::Model1) {
++                    continue;
++                }
 +#endif
 +                const std::optional<std::filesystem::path> archive =
 +                    find_set_archive(database, options.config, listed.name, true);
 +                if (!archive.has_value()) {
-+                    continue;
-+                }
+                     continue;
+                 }
 +                const rom::GameSpec* chosen = &listed;
 +#if defined(__ANDROID__)
 +                // Romsets name revisions differently: a scud.zip may hold
@@ -678,7 +1595,23 @@ index b4e37dc..82f585c 100644
                  entry.name   = game.name;
                  entry.title  = game.title;
                  entry.system = game.board == rom::Board::Model1 ? "Model 1"
-@@ -2245,6 +2333,37 @@ int main(int argc, char** argv)
+@@ -2203,6 +2294,15 @@ int main(int argc, char** argv)
+         bool audio_paused_state = false; ///< Effective pause, to pause audio and pacer on change.
+         bool fast_forward       = false;
+         bool running            = true;
++#if defined(__ANDROID__)
++        // M2 NEXUS: the game held to the display's rate (see Config::display_sync).
++        int         display_sync_interval = 0;      ///< Swap interval while held; 0 when not.
++        u64         display_sync_period   = hw::Model2::kFrameNanoseconds;
++        bool        display_sync_failed   = false;  ///< Given up for this game.
++        int         display_sync_slow_s   = 0;      ///< Seconds in a row below speed.
++        u64         display_sync_check_ns = 0;
++        std::string display_sync_game     = "\x01";
++#endif
+         bool quit_key_pressed   = false;  ///< The quit key went down during this run.
+         bool screenshot_requested = false;  ///< Serviced next frame.
+ 
+@@ -2245,6 +2345,37 @@ int main(int argc, char** argv)
              std::string slot;
          };
          std::optional<StateAction> state_action;
@@ -716,7 +1649,7 @@ index b4e37dc..82f585c 100644
          bool settings_was_visible = gui.visible();  ///< Settings visibility, last frame.
          // What the game list is built from, as it was when the settings opened:
          // the list is rebuilt only when one of these changed there.
-@@ -2385,6 +2504,9 @@ int main(int argc, char** argv)
+@@ -2385,6 +2516,9 @@ int main(int argc, char** argv)
  
              SDL_Event event;
              while (SDL_PollEvent(&event)) {
@@ -726,7 +1659,7 @@ index b4e37dc..82f585c 100644
                  // Let ImGui see every event, bar a key the System tab is
                  // binding, which its keyboard navigation would also press.
                  if (event.type != SDL_EVENT_KEY_DOWN || !gui.visible() || !gui.capturing_key()) {
-@@ -2396,6 +2518,25 @@ int main(int argc, char** argv)
+@@ -2396,6 +2530,25 @@ int main(int argc, char** argv)
                  }
  
                  switch (event.type) {
@@ -752,7 +1685,7 @@ index b4e37dc..82f585c 100644
                      case SDL_EVENT_QUIT:
                          running = false;
                          break;
-@@ -2416,7 +2557,7 @@ int main(int argc, char** argv)
+@@ -2416,7 +2569,7 @@ int main(int argc, char** argv)
                          } else if (is_hotkey(event.key, Config::Hotkey::Exit)) {
                              // Return to the game picker when there is one,
                              // otherwise quit. Serviced after the event loop.
@@ -761,7 +1694,7 @@ index b4e37dc..82f585c 100644
                                  return_to_picker_requested = true;
                              } else {
                                  running = false;
-@@ -2443,10 +2584,10 @@ int main(int argc, char** argv)
+@@ -2443,10 +2596,10 @@ int main(int argc, char** argv)
                                         && machine_any != nullptr) {
                                  // Quick-save / quick-load the reserved slot. Only
                                  // with a game running; serviced between frames.
@@ -774,7 +1707,7 @@ index b4e37dc..82f585c 100644
                              } else if (is_hotkey(event.key, Config::Hotkey::Fps) && !event.key.repeat) {
                                  options.config.show_fps = !options.config.show_fps;
                              } else if (is_hotkey(event.key, Config::Hotkey::FastForward) && !event.key.repeat) {
-@@ -2474,6 +2615,14 @@ int main(int argc, char** argv)
+@@ -2474,6 +2627,14 @@ int main(int argc, char** argv)
                          // Hotplug and axis motion events are passed on even
                          // with the overlay open, since its calibration needs them.
                          input.handle_event(event);
@@ -789,7 +1722,7 @@ index b4e37dc..82f585c 100644
                          break;
                  }
              }
-@@ -2487,7 +2636,7 @@ int main(int argc, char** argv)
+@@ -2487,7 +2648,7 @@ int main(int argc, char** argv)
                  input.update_pad_shortcuts(options.config.pad_shortcuts);
              if (pad_shortcuts.exit) {
                  // As Esc: back to the games when there are some, else quit.
@@ -798,7 +1731,7 @@ index b4e37dc..82f585c 100644
                      return_to_picker_requested = true;
                  } else {
                      running = false;
-@@ -2498,9 +2647,9 @@ int main(int argc, char** argv)
+@@ -2498,15 +2659,72 @@ int main(int argc, char** argv)
              }
              if (!gui.visible() && machine_any != nullptr) {
                  if (pad_shortcuts.save) {
@@ -810,7 +1743,70 @@ index b4e37dc..82f585c 100644
                  }
              }
  
-@@ -2535,7 +2684,14 @@ int main(int argc, char** argv)
+             // Fast-forward is held rather than toggled.
+             pacer.set_throttled(options.config.throttle && !fast_forward
+                                 && !pad_shortcuts.fast_forward);
++#if defined(__ANDROID__)
++            // M2 NEXUS: with a 60 or 120 Hz display, run the game at the display's
++            // rate and let vsync pace it, so every frame is shown exactly once
++            // (the machine's own 57.52 Hz shows one frame twice about twice a
++            // second: a small, regular jump). The sound plays as much faster.
++            {
++                const bool held_ff = fast_forward || pad_shortcuts.fast_forward;
++                const std::string game_now = loaded.has_value() ? loaded->game.name : std::string();
++                if (game_now != display_sync_game) {
++                    display_sync_game   = game_now;
++                    display_sync_failed = false;
++                }
++                const bool want_sync = options.config.display_sync && options.config.throttle && !held_ff
++                                    && !display_sync_failed && machine_any != nullptr;
++                if (want_sync != (display_sync_interval != 0)) {
++                    display_sync_interval = 0;
++                    u64 period            = hw::Model2::kFrameNanoseconds;
++                    if (want_sync) {
++                        float hz = 0.0f;
++                        if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay())) {
++                            hz = mode->refresh_rate;
++                        }
++                        const int interval = (hz >= 57.0f && hz <= 63.0f)     ? 1
++                                           : (hz >= 114.0f && hz <= 126.0f) ? 2
++                                                                            : 0;
++                        if (interval != 0 && SDL_GL_SetSwapInterval(interval)) {
++                            display_sync_interval = interval;
++                            period = static_cast<u64>(1.0e9 * static_cast<double>(interval) / static_cast<double>(hz));
++                            SM2_INFO("display sync: %.2f Hz display, game at %.2f fps with vsync",
++                                     static_cast<double>(hz), 1.0e9 / static_cast<double>(period));
++                        } else {
++                            display_sync_failed = true;
++                            SM2_INFO("display sync: not used (%.2f Hz display%s)", static_cast<double>(hz),
++                                     interval != 0 ? ", no swap interval" : "");
++                        }
++                    }
++                    if (display_sync_interval == 0) {
++                        static_cast<void>(SDL_GL_SetSwapInterval(options.config.vsync ? 1 : 0));
++                    }
++                    display_sync_period = period;
++                    audio.set_base_ratio(display_sync_interval != 0
++                                             ? static_cast<float>(static_cast<double>(hw::Model2::kFrameNanoseconds)
++                                                                  / static_cast<double>(period))
++                                             : 1.0f);
++                    osd::android_set_frame_period(period);
++                    pacer.resync();
++                    display_sync_check_ns = SDL_GetTicksNS();
++                    display_sync_slow_s   = -3;  // the first seconds load and warm up
++                }
++                if (display_sync_interval != 0) {
++                    pacer.set_throttled(false);  // vsync paces; the pacer only measures
++                }
++                osd::android_set_overlay_info(
++                    display_sync_interval != 0 ? static_cast<float>(1.0e9 / static_cast<double>(display_sync_period)) : 0.0f,
++                    machine_m3 != nullptr ? (cpu::ppc::jit_arm64_state() != 0 ? cpu::ppc::jit_arm64_state() : -1) : 0);
++            }
++#endif
+ 
+             // Nudge the frame rate toward the audio device's true rate so the queue
+             // does not drift; the deadband stops it fighting the per-frame sawtooth.
+@@ -2535,7 +2753,14 @@ int main(int argc, char** argv)
  
              // Opening the overlay pauses the game; the manual pause holds
              // independently. Audio and the pacer follow on each transition.
@@ -825,21 +1821,67 @@ index b4e37dc..82f585c 100644
              if (effective_pause != audio_paused_state) {
                  audio_paused_state = effective_pause;
                  audio.set_paused(effective_pause);
-@@ -2736,7 +2892,13 @@ int main(int argc, char** argv)
+@@ -2545,6 +2770,35 @@ int main(int argc, char** argv)
+                 }
+             }
+ 
++#if defined(__ANDROID__)
++            // Held to the display, a device that cannot emulate the game at the
++            // display's rate would run it slow: after a few seconds below speed,
++            // go back to the machine's own rate, paced by the clock.
++            if (display_sync_interval != 0) {
++                const u64 now_ns = SDL_GetTicksNS();
++                if (effective_pause) {
++                    display_sync_check_ns = now_ns;
++                    display_sync_slow_s   = std::min(display_sync_slow_s, 0);
++                } else if (now_ns - display_sync_check_ns >= 1'000'000'000ULL) {
++                    display_sync_check_ns = now_ns;
++                    const double target   = 1.0e9 / static_cast<double>(display_sync_period);
++                    const double measured = pacer.measured_hz();
++                    if (measured > 0.0 && measured < target * 0.95) {
++                        ++display_sync_slow_s;
++                    } else if (display_sync_slow_s > 0) {
++                        display_sync_slow_s = 0;
++                    } else if (display_sync_slow_s < 0) {
++                        ++display_sync_slow_s;
++                    }
++                    if (display_sync_slow_s >= 4) {
++                        display_sync_failed = true;  // the next frame lets go
++                        SM2_WARN("display sync: %.1f of %.1f fps; back to the machine's own rate",
++                                 measured, target);
++                        gui.notify(i18n::tr("60 Hz sync off: this game is too heavy for the device"));
++                    }
++                }
++            }
++#endif
+             outputs.configure(options.config.outputs_network,
+                               static_cast<u16>(options.config.outputs_network_port),
+                               options.config.outputs_windows);
+@@ -2736,7 +2990,23 @@ int main(int argc, char** argv)
                  }
                  {
                      auto scope = core::maybe_scope(stage_run_frame, profile_sample);
 +#if defined(__ANDROID__)
++                    // The per-core times feed the FPS overlay's second line; read
++                    // only while it shows (the clock is read many times a frame).
++                    const bool core_times = options.profile || options.config.show_fps;
++                    machine_any->set_core_profiling(core_times);
 +                    const u64 emulation_start = SDL_GetTicksNS();
 +                    machine_any->run_frame();
 +                    osd::android_emulation_time(SDL_GetTicksNS() - emulation_start);
++                    if (core_times) {
++                        osd::android_core_times(machine_any->i960_stage_nanoseconds(),
++                                                machine_any->copro_stage_nanoseconds(),
++                                                machine_iface != nullptr ? machine_iface->geometry_stage_nanoseconds() : 0,
++                                                machine_any->sound_stage_nanoseconds());
++                    }
 +#else
                      machine_any->run_frame();
 +#endif
                  }
                  if (!rewinding) {
                      rewind.capture(*machine_any);
-@@ -2802,12 +2964,34 @@ int main(int argc, char** argv)
+@@ -2802,12 +3072,34 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -865,16 +1907,16 @@ index b4e37dc..82f585c 100644
                  auto scope = core::maybe_scope(stage_present_wait, profile_sample);
 +#if defined(__ANDROID__)
 +                const u64 wait_start = SDL_GetTicksNS();
-                 begin_ok = backend->begin_frame();
++                begin_ok = backend->begin_frame();
 +                osd::android_present_wait(SDL_GetTicksNS() - wait_start);
 +                osd::android_mark(-1);
 +#else
-+                begin_ok = backend->begin_frame();
+                 begin_ok = backend->begin_frame();
 +#endif
              }
              if (!begin_ok && backend->device_lost()) {
                  SM2_ERROR("the GPU driver reset the device; quitting. If it happens again, try "
-@@ -2930,6 +3114,10 @@ int main(int argc, char** argv)
+@@ -2930,6 +3222,10 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -885,7 +1927,7 @@ index b4e37dc..82f585c 100644
              // Command recording starts here and ends after the present below. Not
              // timed when drawing in software, which records no GPU drawing.
              if (m3_async) {
-@@ -3002,6 +3190,10 @@ int main(int argc, char** argv)
+@@ -3002,6 +3298,10 @@ int main(int argc, char** argv)
                  backend->composite_native_frame(video.background(), skip_3d);
              }
  
@@ -896,7 +1938,7 @@ index b4e37dc..82f585c 100644
              // Read back the finished native frame before it is scaled.
              // Model 3 async shows the frame emulated by the pass before.
              const u32  shown_frame = frames_presented - std::min(frames_presented, m3_lag);
-@@ -3070,6 +3262,10 @@ int main(int argc, char** argv)
+@@ -3070,6 +3370,10 @@ int main(int argc, char** argv)
  
              // Then the one magnification, into the swapchain.
              backend->blit_to_swapchain();
@@ -907,7 +1949,7 @@ index b4e37dc..82f585c 100644
              // Command recording ends here; the GUI overlay is left out.
              record_scope.reset();
  
-@@ -3110,6 +3306,15 @@ int main(int argc, char** argv)
+@@ -3110,6 +3414,15 @@ int main(int argc, char** argv)
                      g.timestamp = s.timestamp;
                      gui_slots.push_back(std::move(g));
                  }
@@ -923,7 +1965,7 @@ index b4e37dc..82f585c 100644
                  gui.set_state_slots(true, std::move(gui_slots));
              } else {
                  gui.set_state_slots(machine_any != nullptr, {});
-@@ -3122,6 +3327,20 @@ int main(int argc, char** argv)
+@@ -3122,6 +3435,20 @@ int main(int argc, char** argv)
              const bool gui_active =
                  gui.draw(options.config, gpu_names, pacer.measured_hz(),
                          use_software_renderer ? "Software" : gpu_backend_name, &input);
@@ -944,7 +1986,7 @@ index b4e37dc..82f585c 100644
              // An overlay Save/Load/Delete button is serviced like the hotkeys.
              if (std::optional<osd::Gui::StateRequest> req = gui.take_pending_state_request()) {
                  using A  = osd::Gui::StateRequest::Action;
-@@ -3139,8 +3358,13 @@ int main(int argc, char** argv)
+@@ -3139,8 +3466,13 @@ int main(int argc, char** argv)
              if (!settings_was_visible && gui.visible()) {
                  list_inputs_at_open = list_inputs();
              }
@@ -959,7 +2001,7 @@ index b4e37dc..82f585c 100644
                  show_picker();
              }
              settings_was_visible = gui.visible();
-@@ -3148,11 +3372,19 @@ int main(int argc, char** argv)
+@@ -3148,11 +3480,19 @@ int main(int argc, char** argv)
              gui.end_frame();
              backend->draw_overlay(gui_active);
  
@@ -979,7 +2021,7 @@ index b4e37dc..82f585c 100644
              if (!end_frame_ok) {
                  SM2_ERROR("frame submission failed");
                  exit_code = 1;
-@@ -3164,6 +3396,9 @@ int main(int argc, char** argv)
+@@ -3164,6 +3504,9 @@ int main(int argc, char** argv)
              // submitted: save NVRAM, wait for the GPU, drop the machine.
              if (return_to_picker_requested) {
                  return_to_picker_requested = false;
@@ -989,7 +2031,7 @@ index b4e37dc..82f585c 100644
                  async_soft.forget_machine();
                  if (machine_any != nullptr) {
                      machine_any->save_nvram();
-@@ -3349,6 +3584,9 @@ int main(int argc, char** argv)
+@@ -3349,6 +3692,9 @@ int main(int argc, char** argv)
                  }
              }
  
@@ -999,7 +2041,7 @@ index b4e37dc..82f585c 100644
              // Last thing in the loop, so the wait absorbs the whole frame's cost.
              frames_written_off += pacer.wait();
  
-@@ -3368,6 +3606,10 @@ int main(int argc, char** argv)
+@@ -3368,6 +3714,10 @@ int main(int argc, char** argv)
              }
          }
  
@@ -1011,7 +2053,7 @@ index b4e37dc..82f585c 100644
              async_soft.wait();
              texture_dumper->finish(machine_iface);
 diff --git a/src/osd/audio.cpp b/src/osd/audio.cpp
-index 9a6f00a..ce47f4d 100644
+index 9a6f00a..47eb5ab 100644
 --- a/src/osd/audio.cpp
 +++ b/src/osd/audio.cpp
 @@ -24,6 +24,7 @@
@@ -1030,7 +2072,7 @@ index 9a6f00a..ce47f4d 100644
      const SDL_AudioDeviceID device = SDL_GetAudioStreamDevice(m_stream);
      SDL_AudioSpec device_spec{};
      int frames = 0;
-@@ -154,11 +156,43 @@ void Audio::submit(std::span<const s16> samples)
+@@ -154,11 +156,53 @@ void Audio::submit(std::span<const s16> samples)
          }
      }
  
@@ -1063,7 +2105,17 @@ index 9a6f00a..ce47f4d 100644
 +    {
 +        const float queued = static_cast<float>(queued_milliseconds());
 +        const float target = static_cast<float>(kTargetQueuedMilliseconds);
-+        const float want   = queued >= target ? 1.0f : std::max(0.90f, 1.0f - 0.10f * (target - queued) / target);
++        float       want   = queued >= target ? 1.0f : std::max(0.90f, 1.0f - 0.10f * (target - queued) / target);
++        // Held to the display's rate the game makes its sound a little faster
++        // than real time: play at that speed, and lean up to 1% faster when the
++        // queue grows (the display's true rate is rarely exactly 60 Hz).
++        if (m_base_ratio != 1.0f) {
++            const float over = queued - (target + 40.0f);
++            if (queued >= target && over > 0.0f) {
++                want = std::min(1.01f, 1.0f + 0.01f * over / 60.0f);
++            }
++            want *= m_base_ratio;
++        }
 +        m_ratio += (want - m_ratio) * 0.15f;
 +        if (std::fabs(m_ratio - want) < 0.002f) {
 +            m_ratio = want;
@@ -1074,23 +2126,36 @@ index 9a6f00a..ce47f4d 100644
  }
  
  void Audio::block_dc(std::span<const s16> samples)
-@@ -178,6 +212,15 @@ void Audio::block_dc(std::span<const s16> samples)
+@@ -176,8 +220,28 @@ void Audio::block_dc(std::span<const s16> samples)
+     }
+ }
  
++#if defined(__ANDROID__)
++void Audio::set_base_ratio(float ratio)
++{
++    m_base_ratio = std::clamp(ratio, 0.5f, 2.0f);
++    m_ratio      = m_base_ratio;
++    if (m_stream != nullptr) {
++        SDL_SetAudioStreamFrequencyRatio(m_stream, m_ratio);
++    }
++}
++#endif
++
  void Audio::set_paused(bool paused)
  {
 +#if defined(__ANDROID__)
 +    m_paused      = paused;
 +    m_last_queued = -1;
 +    m_stalled     = 0;
-+    m_ratio       = 1.0f;
++    m_ratio       = m_base_ratio;
 +    if (m_stream != nullptr) {
-+        SDL_SetAudioStreamFrequencyRatio(m_stream, 1.0f);
++        SDL_SetAudioStreamFrequencyRatio(m_stream, m_ratio);
 +    }
 +#endif
      if (m_stream == nullptr) {
          return;
      }
-@@ -189,6 +232,25 @@ void Audio::set_paused(bool paused)
+@@ -189,6 +253,25 @@ void Audio::set_paused(bool paused)
      }
  }
  
@@ -1117,10 +2182,10 @@ index 9a6f00a..ce47f4d 100644
  {
      if (m_stream == nullptr || m_sample_rate == 0) {
 diff --git a/src/osd/audio.h b/src/osd/audio.h
-index 720a708..7137b60 100644
+index 720a708..65f34c8 100644
 --- a/src/osd/audio.h
 +++ b/src/osd/audio.h
-@@ -65,14 +65,28 @@ public:
+@@ -65,14 +65,33 @@ public:
      /// pause so that resuming does not replay the last fraction of a second.
      void set_paused(bool paused);
  
@@ -1129,6 +2194,11 @@ index 720a708..7137b60 100644
 +    /// Android sometimes leaves the device silent after the app comes back
 +    /// from the background, or after another app takes the sound.
 +    void reopen();
++
++    /// M2 NEXUS: the speed the game runs at against its own, when it is held to
++    /// the display's rate (60/57.52 at 60 Hz); the sound plays that much faster
++    /// so the queue neither grows nor drains. 1 at the machine's own rate.
++    void set_base_ratio(float ratio);
 +#endif
 +
      /// How much audio is waiting to be played, in milliseconds. Zero when there is
@@ -1149,7 +2219,7 @@ index 720a708..7137b60 100644
  
  private:
      /// Remove DC the way the cabinet's AC-coupled output stage does.
-@@ -87,6 +101,12 @@ private:
+@@ -87,6 +106,13 @@ private:
      float            m_dc_in[4]  = {};  ///< Previous input, per channel.
      float            m_dc_out[4] = {};  ///< Previous output, per channel.
      std::vector<s16> m_filtered;
@@ -1158,12 +2228,13 @@ index 720a708..7137b60 100644
 +    int  m_last_queued  = -1;  ///< bytes queued after the last submit
 +    int  m_stalled      = 0;   ///< submits in a row the device took nothing
 +    float m_ratio       = 1.0f; ///< playback speed: below 1 while the queue runs low
++    float m_base_ratio  = 1.0f; ///< the game's speed against its own (display sync)
 +#endif
  };
  
  }  // namespace sm2::osd
 diff --git a/src/osd/gui.cpp b/src/osd/gui.cpp
-index dd63b58..1fb24e0 100644
+index dd63b58..657bc9d 100644
 --- a/src/osd/gui.cpp
 +++ b/src/osd/gui.cpp
 @@ -21,6 +21,9 @@
@@ -1318,19 +2389,34 @@ index dd63b58..1fb24e0 100644
      // A line under the tabs that fades at its ends.
      {
          const float y  = a.y + kit.px(10.0f) + kit.px(34.0f) + kit.px(4.0f);
-@@ -1360,6 +1443,11 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
+@@ -873,6 +956,12 @@ void Gui::page_display(ui::Kit& kit, Config& config, const std::vector<std::stri
+     }
+     kit.tip(tr("Waits for the display before showing a frame. Stops tearing; adds up to a frame of delay."));
+     kit.toggle(tr("Vsync"), tr("Wait for vertical blank before presenting."), config.vsync);
++#if defined(__ANDROID__)
++    kit.tip(tr("On a 60 or 120 Hz screen the game runs at the screen's rate, about 4% faster than the arcade "
++               "board, sound included, and every frame is shown once: smooth motion. If the device cannot keep "
++               "up with a game, it goes back to the board's own 57.5 Hz by itself."));
++    kit.toggle(tr("Smooth 60 Hz"), tr("Run the game at the screen's refresh rate, with vsync."), config.display_sync);
++#endif
+     kit.toggle(tr("Fullscreen"), nullptr, config.fullscreen);
+     {
+         int w = static_cast<int>(config.window_width);
+@@ -1360,6 +1449,13 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
      };
  
      kit.begin_group(tr("Games"));
 +#if defined(__ANDROID__)
-+    // M2 NEXUS on Android plays Model 2 only: one folder.
++    // M2 NEXUS on Android plays Model 2 and Model 3.
 +    dir_row(tr("Model 2 ROM folder"), tr("One zip or 7z per game, named as in MAME."), config.model2_rom_dir,
 +            DirPickerTarget::Model2RomDir, tr("Where the Model 2 ROM archives live."), tr("not set"));
++    dir_row(tr("Model 3 ROM folder"), nullptr, config.model3_rom_dir, DirPickerTarget::Model3RomDir,
++            tr("Where the Model 3 ROM archives live. Empty means the Model 2 folder."), tr("the Model 2 folder"));
 +#else
      kit.tip(tr("One zip or 7z per game, named as in MAME. A game launched by name is loaded as <name>.zip or "
                 "<name>.7z from its system's folder; Model 1 and Model 3 fall back to the Model 2 folder."));
      dir_row(tr("Model 1 ROM folder"), nullptr, config.model1_rom_dir, DirPickerTarget::Model1RomDir,
-@@ -1369,6 +1457,7 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
+@@ -1369,6 +1465,7 @@ void Gui::page_paths(ui::Kit& kit, Config& config)
                                                "kept with them."), tr("not set"));
      dir_row(tr("Model 3 ROM folder"), nullptr, config.model3_rom_dir, DirPickerTarget::Model3RomDir,
              tr("Where the Model 3 ROM archives live. Empty means the Model 2 folder."), tr("the Model 2 folder"));
@@ -1338,7 +2424,7 @@ index dd63b58..1fb24e0 100644
      kit.end_group();
  
      kit.begin_group(tr("Saves and pictures"));
-@@ -1509,7 +1598,11 @@ void Gui::page_about(ui::Kit& kit)
+@@ -1509,7 +1606,11 @@ void Gui::page_about(ui::Kit& kit)
          // The name, large, in the accent; the strap line under it.
          const ImVec2 at   = ImGui::GetCursorScreenPos();
          const float  big  = ImGui::GetFontSize() * 2.0f;
@@ -1350,7 +2436,7 @@ index dd63b58..1fb24e0 100644
          list->AddText(ImVec2(at.x + kit.px(2.0f), at.y + big + kit.px(4.0f)), kit.palette().muted,
                        tr("A Sega Model 1, 2 & 3 arcade emulator"));
          ImGui::Dummy(ImVec2(0.0f, big + ImGui::GetFontSize() + kit.px(8.0f)));
-@@ -1519,6 +1612,21 @@ void Gui::page_about(ui::Kit& kit)
+@@ -1519,6 +1620,21 @@ void Gui::page_about(ui::Kit& kit)
      kit.info(tr("Copyright"), nullptr, "2025+ Daniel Martin (dmanlfc)");
      kit.info(tr("Licence"), nullptr, tr("GPL-3.0-or-later with additional terms; see LICENSE and NOTICE."));
      kit.end_group();
@@ -1372,7 +2458,7 @@ index dd63b58..1fb24e0 100644
  
      kit.begin_group(tr("Support development"));
      {
-@@ -3916,6 +4024,22 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3916,6 +4032,34 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      const ImVec2         margin{10.0F, 10.0F};
  
      // Sized to fit rather than fixed, so a longer renderer label never clips.
@@ -1380,12 +2466,24 @@ index dd63b58..1fb24e0 100644
 +    // Top centre, clear of the EXIT button, with the speed and where a frame's
 +    // time goes: EMU is the emulation alone, FRAME all of a frame's work. EMU
 +    // near FRAME and above 17.4 ms: the processor is the limit.
-+    char text[128];
-+    std::snprintf(text, sizeof(text), "%.1f FPS  %d%%  EMU %.1f ms  FRAME %.1f ms  [%s]",
++    // A second line: where the emulation's time goes (CPU, coprocessor or
++    // geometry, sound board on the main thread), how the game is paced, and
++    // on Model 3 whether the PowerPC recompiler runs.
++    const float sync_hz = android_display_sync_hz();
++    const float target  = sync_hz > 0.0F ? sync_hz : 57.5245F;
++    const int   jit     = android_ppc_jit_state();
++    char text[256];
++    std::snprintf(text, sizeof(text),
++                  "%.1f FPS  %d%%  EMU %.1f ms  FRAME %.1f ms  [%s]\n"
++                  "CPU %.1f  COPRO %.1f  GEO %.1f  AUDIO %.1f ms  %s%s",
 +                  static_cast<double>(measured_hz),
-+                  static_cast<int>(measured_hz / 57.5245F * 100.0F + 0.5F),
++                  static_cast<int>(measured_hz / target * 100.0F + 0.5F),
 +                  static_cast<double>(android_emulation_ms()), static_cast<double>(android_frame_ms()),
-+                  renderer_label);
++                  renderer_label,
++                  static_cast<double>(android_stage_ms(0)), static_cast<double>(android_stage_ms(1)),
++                  static_cast<double>(android_stage_ms(2)), static_cast<double>(android_stage_ms(3)),
++                  sync_hz > 0.0F ? "VSYNC 60 Hz" : "CLOCK 57.5 Hz",
++                  jit > 0 ? "  PPC JIT" : jit < 0 ? "  PPC INTERPRETER" : "");
 +    const ImVec2 text_size = ImGui::CalcTextSize(text);
 +    const ImVec2 padding{8.0F, 4.0F};
 +    const ImVec2 window_size{text_size.x + padding.x * 2.0F, text_size.y + padding.y * 2.0F};
@@ -1395,7 +2493,7 @@ index dd63b58..1fb24e0 100644
      char text[64];
      std::snprintf(text, sizeof(text), "%.1f FPS  [%s]", static_cast<double>(measured_hz),
                   renderer_label);
-@@ -3926,6 +4050,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
+@@ -3926,6 +4070,7 @@ void Gui::draw_fps_overlay(float measured_hz, const char* renderer_label)
      ImGui::SetNextWindowPos(
          ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - window_size.x - margin.x,
                 viewport->WorkPos.y + margin.y));
@@ -1403,7 +2501,7 @@ index dd63b58..1fb24e0 100644
      ImGui::SetNextWindowSize(window_size);
      ImGui::SetNextWindowBgAlpha(0.55F);
  
-@@ -4201,6 +4326,90 @@ void Gui::draw_sinden_border(const Config& config)
+@@ -4201,6 +4346,90 @@ void Gui::draw_sinden_border(const Config& config)
      list->AddRectFilled(ImVec2(x1 - t, y0), ImVec2(x1, y1), colour);        // right
  }
  
@@ -1494,7 +2592,7 @@ index dd63b58..1fb24e0 100644
  // ---------------------------------------------------------------------------
  // Directory picker (Paths tab "Browse..." buttons)
  // ---------------------------------------------------------------------------
-@@ -4211,12 +4420,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
+@@ -4211,12 +4440,17 @@ void Gui::open_dir_picker(DirPickerTarget target, const std::string& initial)
  
      m_dir_picker_target = target;
  
@@ -1512,7 +2610,7 @@ index dd63b58..1fb24e0 100644
  #else
          const char* home = std::getenv("HOME");
  #endif
-@@ -4274,11 +4488,37 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4274,11 +4508,37 @@ void Gui::draw_dir_picker_popup(Config& config)
          ImGui::OpenPopup(tr_id("Choose Directory"));
      }
  
@@ -1552,7 +2650,7 @@ index dd63b58..1fb24e0 100644
  
      char buf[1024];
      std::snprintf(buf, sizeof buf, "%s", m_dir_picker_path.c_str());
-@@ -4317,8 +4557,13 @@ void Gui::draw_dir_picker_popup(Config& config)
+@@ -4317,8 +4577,13 @@ void Gui::draw_dir_picker_popup(Config& config)
  
      if (ImGui::BeginChild("##dirlist",
                            ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2), true)) {
@@ -1567,7 +2665,7 @@ index dd63b58..1fb24e0 100644
                  m_dir_picker_path = (current / name).string();
                  refresh_dir_picker_entries();
              }
-@@ -4490,6 +4735,11 @@ namespace {
+@@ -4490,6 +4755,11 @@ namespace {
  
  void Gui::draw_picker(Config& config)
  {
@@ -1579,7 +2677,7 @@ index dd63b58..1fb24e0 100644
      poll_scraper_and_load_metadata();
  
      // Show the pointer in case a previous state (light-gun mode) hid it.
-@@ -4820,7 +5070,12 @@ void Gui::draw_picker(Config& config)
+@@ -4820,7 +5090,12 @@ void Gui::draw_picker(Config& config)
          }
          if (entry.art_state == PickerEntry::Art::Unknown && m_picker_backend != nullptr && m_picker_scraper != nullptr) {
              const Scraper::Metadata meta = m_picker_scraper->load_metadata(entry.name, entry.title);

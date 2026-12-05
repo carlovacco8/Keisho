@@ -228,15 +228,17 @@ namespace {
 using HintGetManager    = void* (*)();
 using HintCreateSession = void* (*)(void*, const int32_t*, size_t, int64_t);
 using HintReport        = int (*)(void*, int64_t);
+using HintUpdateTarget  = int (*)(void*, int64_t);
 
 HintReport g_hint_report  = nullptr;
+HintUpdateTarget g_hint_update_target = nullptr;
 void*      g_hint_session = nullptr;
 
 float g_emulation_ms = 0.0f;  // smoothed, emulation thread only
 float g_frame_ms     = 0.0f;
 
 // Frame skip: time owed against the machine's frame period, in ns.
-constexpr s64 kFramePeriodNs = 17'384'000;  // 57.52 Hz
+s64 kFramePeriodNs = 17'384'000;  // 57.52 Hz; the display's period when held to it
 s64  g_debt_ns     = 0;
 int  g_skipped_in_row = 0;
 
@@ -289,6 +291,8 @@ void android_boost_emulation_thread()
     g_hint_session = create_session(manager, tids, 1, kFrameNs);
     if (g_hint_session != nullptr) {
         g_hint_report = report;
+        g_hint_update_target = reinterpret_cast<HintUpdateTarget>(
+            dlsym(lib, "APerformanceHint_updateTargetWorkDuration"));
         SM2_INFO("android: performance hint session open");
     }
 }
@@ -351,6 +355,34 @@ bool android_skip_frame(u64 elapsed_ns)
     add_debt(elapsed_ns);
     return true;
 }
+
+void android_set_frame_period(u64 nanoseconds)
+{
+    if (nanoseconds == 0 || static_cast<s64>(nanoseconds) == kFramePeriodNs) {
+        return;
+    }
+    kFramePeriodNs   = static_cast<s64>(nanoseconds);
+    g_debt_ns        = 0;
+    g_skipped_in_row = 0;
+    if (g_hint_session != nullptr && g_hint_update_target != nullptr) {
+        g_hint_update_target(g_hint_session, static_cast<int64_t>(nanoseconds));
+    }
+}
+
+namespace {
+float g_display_sync_hz = 0.0f;
+int   g_ppc_jit_state   = 0;
+}  // namespace
+
+void android_set_overlay_info(float display_sync_hz, int ppc_jit_state)
+{
+    g_display_sync_hz = display_sync_hz;
+    g_ppc_jit_state   = ppc_jit_state;
+}
+
+float android_display_sync_hz() { return g_display_sync_hz; }
+
+int android_ppc_jit_state() { return g_ppc_jit_state; }
 
 void android_frame_work(u64 nanoseconds)
 {

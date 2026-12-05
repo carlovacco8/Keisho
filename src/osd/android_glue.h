@@ -59,6 +59,17 @@ void android_boost_emulation_thread();
 /// for the performance-hint session.
 void android_frame_work(u64 nanoseconds);
 
+/// The time a frame has, for the frame skip and the performance hint: the
+/// machine's 17.4 ms, or the display's period while the game is held to it.
+void android_set_frame_period(u64 nanoseconds);
+
+/// For the FPS overlay: the rate the game is held to with vsync (0 when it
+/// runs at the machine's own rate), and on Model 3 the PowerPC core: 1 the
+/// recompiler, -1 the interpreter, 0 not a Model 3 game.
+void android_set_overlay_info(float display_sync_hz, int ppc_jit_state);
+[[nodiscard]] float android_display_sync_hz();
+[[nodiscard]] int   android_ppc_jit_state();
+
 /// Model 3 frame skip: called after a frame is emulated, before it is drawn,
 /// with the time spent on it so far. True to skip drawing it: when frames
 /// have been taking longer than the machine's 17.4 ms, every other frame is
